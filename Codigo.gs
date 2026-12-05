@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.0.0';
+var VERSION = '1.2.0';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -32,15 +32,18 @@ var PERMISOS = {
 var HOJAS = {
   Config:     ['Clave', 'Valor', 'Descripción'],
   Tarifas:    ['Vigente desde', 'Tarifa por libra (US$)', 'Registrado por', 'Fecha de registro'],
-  Zonas:      ['ID', 'Nombre', 'Encargado', 'Activa', 'Principal'],
-  Cortadores: ['ID', 'Nombre', 'Teléfono', 'Zona habitual', 'Activo', 'Notas', 'Creado', 'DUI'],
-  Despachos:  ['ID despacho', 'Fecha', 'Total pesado (lb)', 'Tara', 'Tara (lb)', 'Total con tara (lb)', 'Transporte N°',
-               'Placa', 'Licencia', 'Libras transporte', 'Registrado por', 'Fecha de registro'],
+  Zonas:      ['ID', 'Nombre', 'Encargado', 'Activa', 'Principal', 'Municipio', 'Eliminada'],
+  Cortadores: ['ID', 'Nombre', 'Teléfono', 'Zona habitual', 'Activo', 'Notas', 'Creado', 'DUI', 'Estado', 'Creado por'],
+  Despachos:  ['ID despacho', 'Fecha', 'Peso real (lb)', 'Tara', 'Tara (lb)', 'Peso enviado (lb)', 'Transporte N°', 'Placa',
+               'Licencia', 'Destino', 'Libras transporte', 'Tipo', 'Estado', 'Registrado por', 'Fecha de registro', 'Observación', 'Firma'],
+  Pesajes:    ['ID', 'Fecha', 'Zona ID', 'Zona', 'Pesador', 'Dispositivo', 'Abierto', 'Cerrado', 'Estado'],
+  Destinos:   ['ID', 'Nombre', 'Tipo', 'Contacto', 'Activo'],
+  Transportes:['Placa', 'Licencia', 'Último uso'],
   Usuarios:   ['ID', 'Nombre', 'Usuario', 'Permisos', 'Activo', 'Recibe reportes', 'Correo',
                'Telegram chat ID', 'Creado', 'Último acceso', 'Clave (cifrada)', 'Sal'],
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
                'Anula a', 'Motivo', 'Usuario ID', 'Usuario', 'Dispositivo', 'Registrado en (teléfono)',
-               'Sincronizado'],
+               'Sincronizado', 'Pesaje'],
   Periodos:   ['ID', 'Inicio', 'Cierre', 'Estado', 'Cerrado por', 'Total libras', 'Total US$', 'PDF'],
   Planilla:   ['Periodo', 'N°', 'Cortador ID', 'Cortador', 'Libras', 'Monto US$', 'Pagado', 'Saldo'],
   Pagos:      ['ID', 'Periodo', 'Cortador ID', 'Cortador', 'Monto US$', 'Fecha de pago', 'Pagado por', 'Notas'],
@@ -170,6 +173,7 @@ function doPost(e) {
   catch (err) { return json({ ok: false, error: 'Solicitud inválida' }); }
 
   try {
+    asegurarEsquema();
     var a = req.action;
     if (a === 'ping') return json({ ok: true, version: VERSION });
     if (a === 'login') return json(apiLogin(req));
@@ -188,6 +192,9 @@ function doPost(e) {
       case 'guardarConfig':    return json(conPermiso(user, 'config', function () { return apiGuardarConfig(user, req.datos); }));
       case 'nuevaTarifa':      return json(conPermiso(user, 'config', function () { return apiNuevaTarifa(user, req.datos); }));
       case 'despacho':         return json(conPermiso(user, 'registrar', function () { return apiDespacho(user, req.datos || {}); }));
+      case 'eliminarZona':     return json(conPermiso(user, 'zonas', function () { return apiEliminarZona(user, req.datos || {}); }));
+      case 'guardarDestino':   return json(conPermiso(user, 'config', function () { return apiGuardarDestino(user, req.datos || {}); }));
+      case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'logout':           cerrarSesion(req.token); return json({ ok: true });
       default:                 return json({ ok: false, error: 'Acción desconocida' });
     }
@@ -254,16 +261,9 @@ function limpiarSesionesVencidas() {
 
 // ── Datos iniciales para la app ──
 function apiBootstrap(user) {
-  return {
-    ok: true,
-    user: publicoUsuario(user),
-    config: leerConfig(),
-    tarifa: tarifaPara(new Date()),
-    zonas: leerZonas(),
-    cortadores: leerCortadores(),
-    permisosDisponibles: PERMISOS,
-    servidor: new Date().toISOString()
-  };
+  var c = catalogo(user);
+  c.ok = true; c.permisosDisponibles = PERMISOS; c.servidor = new Date().toISOString();
+  return c;
 }
 
 // ── Sincronización de pesadas ──
@@ -291,13 +291,21 @@ function apiSync(user, req) {
       var cortadores = indexar(leerCortadores(), 'id');
       var zonas = indexar(leerZonas(), 'id');
       var max = Number(leerConfig().libras_max || 300);
+      var conReporte = fechasConReporte();
+      var esAdmin = user.permisos.indexOf('usuarios') >= 0;
       var nuevas = [];
       var ahora = new Date();
 
       lista.forEach(function (r) {
         if (!r.id) return;
+        if (r.tipo === 'CORTADOR') {
+          if (!cortadores[r.cortadorId]) { var nc = crearCortadorDesdeApp(user, r); cortadores[nc.id] = nc; }
+          resultado.aceptados.push(r.id); return;
+        }
+        if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (existentes[r.id]) { resultado.aceptados.push(r.id); return; }   // ya estaba: no duplicar
         var err = validarRegistro(r, cortadores, zonas, max, existentes, anulados);
+        if (!err && r.tipo === 'ANULACION' && conReporte[r.fecha] && !esAdmin) err = 'El reporte de ese día ya fue enviado: solo un administrador puede eliminar';
         if (err) { resultado.rechazados.push({ id: r.id, motivo: err }); return; }
         var c = cortadores[r.cortadorId] || {};
         var z = zonas[r.zonaId] || {};
@@ -307,8 +315,9 @@ function apiSync(user, req) {
           r.cortadorId, c.nombre || r.cortadorNombre || '', r.zonaId, z.nombre || r.zonaNombre || '',
           r.tipo === 'ANULACION' ? -Math.abs(Number(r.libras || 0)) : Number(r.libras),
           r.anulaA || '', r.motivo || '', user.id, user.nombre, String(r.dispositivo || ''),
-          String(r.creado || ''), ahora
+          String(r.creado || ''), ahora, String(r.pesajeId || '')
         ]);
+        if (r.tipo === 'ANULACION' && conReporte[r.fecha]) marcarReporteModificado(r.fecha, user.nombre);
         existentes[r.id] = r.tipo;
         if (r.tipo === 'ANULACION') anulados[r.anulaA] = true;
         resultado.aceptados.push(r.id);
@@ -321,11 +330,8 @@ function apiSync(user, req) {
       lock.releaseLock();
     }
   }
-  resultado.zonas = leerZonas();
-  resultado.cortadores = leerCortadores();
-  resultado.config = leerConfig();
-  resultado.tarifa = tarifaPara(new Date());
-  resultado.user = publicoUsuario(user);
+  var c = catalogo(user);
+  Object.keys(c).forEach(function (k) { resultado[k] = c[k]; });
   return resultado;
 }
 
@@ -429,7 +435,7 @@ function apiGuardarCortador(user, d) {
       return { ok: false, error: 'Cortador no encontrado.' };
     }
     var id = siguienteId(filas.map(function (f) { return f[0]; }), 'C', 3);
-    sh.appendRow([id].concat(fila).concat([new Date(), dui]));
+    sh.appendRow([id].concat(fila).concat([new Date(), dui, 'Aprobado', user.nombre]));
     bitacora(user.usuario, 'Nuevo cortador', id + ' ' + fila[0]);
     return { ok: true, id: id };
   } finally { lock.releaseLock(); }
@@ -442,15 +448,15 @@ function apiGuardarZona(user, d) {
   try {
     var filas = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
     var id = d.id;
-    var fila = [String(d.nombre).trim(), String(d.encargado || '').trim(), d.activa === false ? 'No' : 'Sí', d.principal ? 'Sí' : 'No'];
+    var fila = [String(d.nombre).trim(), String(d.encargado || '').trim(), d.activa === false ? 'No' : 'Sí', d.principal ? 'Sí' : 'No', String(d.municipio || '').trim()];
     if (d.principal && d.activa === false) return { ok: false, error: 'La zona principal debe estar activa.' };
     if (id) {
       var idx = filas.map(function (f) { return f[0]; }).indexOf(id);
       if (idx < 0) return { ok: false, error: 'Zona no encontrada.' };
-      sh.getRange(idx + 2, 2, 1, 4).setValues([fila]);
+      sh.getRange(idx + 2, 2, 1, 5).setValues([fila]);
     } else {
       id = siguienteId(filas.map(function (f) { return f[0]; }), 'Z', 2);
-      sh.appendRow([id].concat(fila));
+      sh.appendRow([id].concat(fila).concat(['No']));
     }
     if (d.principal) {   // solo una principal
       var todas = sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues();
@@ -535,53 +541,190 @@ function apiDespacho(user, d) {
     porPesador[g.usuario] = (porPesador[g.usuario] || 0) + g.libras;
   });
   total = r1(total);
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('Despachos');
-  var previos = {};
-  if (sh && sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (f) { if (fmt(f[1]) === fecha) previos[f[0]] = 1; });
-  var base = { ok: true, fecha: fecha, total: total, entregas: regs.length, cortadores: Object.keys(cort).length,
-    porZona: porZona, porPesador: porPesador, previos: Object.keys(previos).length };
-  if (d.soloCalcular) return base;
+  var abiertos = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha && f[8] === 'Abierto'; })
+    .map(function (f) { return f[4] + ' (' + String(f[5]).split(' · ')[0] + ') en ' + f[3]; });
+  var sh = hoja('Despachos');
+  var act = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 17).getValues()
+    .map(function (f, k) { f.fila = k + 2; return f; }).filter(function (f) { return fmt(f[1]) === fecha && f[12] === 'Activo'; }) : [];
+  var ids = {}; act.forEach(function (f) { if (!ids[f[0]]) ids[f[0]] = { real: Number(f[2]), env: Number(f[5]), firma: f[16] }; });
+  var prev = Object.keys(ids).map(function (k) { return ids[k]; });
+  var previo = prev.length ? { pesoReal: r1(prev.reduce(function (a, x) { return a + x.real; }, 0)),
+    enviado: prev.reduce(function (a, x) { return a + x.env; }, 0), reportes: prev.length } : null;
+  var base0 = { ok: true, fecha: fecha, total: total, entregas: regs.length, cortadores: Object.keys(cort).length, abiertos: abiertos, previo: previo };
+  if (d.soloCalcular) return base0;
+  if (abiertos.length) return { ok: false, error: 'Hay pesajes abiertos: ' + abiertos.join('; ') + '. Deben cerrarse antes de enviar.' };
 
   var tipo = d.taraTipo === 'lb' ? 'lb' : '%';
   var val = Number(d.taraValor || 0);
   if (!(val >= 0)) return { ok: false, error: 'Tara inválida.' };
-  var taraLb = r1(tipo === '%' ? total * val / 100 : val);
-  var totalT = r1(total + taraLb);
-  var tr = (d.transportes || []).filter(function (t) { return Number(t.libras) > 0; });
+  var tr = (d.transportes || []).filter(function (t) { return Number(t.libras) > 0; }).map(function (t) {
+    return { libras: r1(t.libras), placa: String(t.placa || '').trim().toUpperCase(), licencia: String(t.licencia || '').trim(), destino: String(t.destino || '').trim() };
+  });
   if (!tr.length) return { ok: false, error: 'Agrega al menos un transporte.' };
-  var suma = r1(tr.reduce(function (s, t) { return s + Number(t.libras); }, 0));
-  if (Math.abs(suma - totalT) > 1) return { ok: false, error: 'Los transportes suman ' + suma + ' lb y el total con tara es ' + totalT + ' lb.' };
+  var firma = JSON.stringify([total, tipo, val, tr]);
+  if (prev.some(function (x) { return x.firma === firma; })) return { ok: false, error: 'IDENTICO', mensaje: 'Ese reporte ya fue enviado con los mismos datos.' };
+  if (previo && d.modo !== 'diferencia' && d.modo !== 'reemplazar') return { ok: false, error: 'DECISION', previo: previo };
+  var base = d.modo === 'diferencia' ? r1(total - previo.pesoReal) : total;
+  if (base <= 0) return { ok: false, error: 'No hay libras nuevas desde el reporte anterior.' };
+  var taraLb = r1(tipo === '%' ? base * val / 100 : val);
+  var enviado = Math.ceil(Math.round((base + taraLb) * 1000) / 1000);
+  var suma = r1(tr.reduce(function (s, t) { return s + t.libras; }, 0));
+  if (Math.abs(suma - enviado) > 0.5) return { ok: false, error: 'Los transportes suman ' + suma + ' lb y el peso enviado es ' + enviado + ' lb.' };
 
-  if (!sh) {
-    sh = ss.insertSheet('Despachos');
-    sh.appendRow(HOJAS.Despachos);
-    sh.getRange(1, 1, 1, HOJAS.Despachos.length).setFontWeight('bold').setBackground('#3b2a20').setFontColor('#ffffff').setWrap(true);
-    sh.setFrozenRows(1);
-  }
-  var id = 'D' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmm');
+  if (d.modo === 'reemplazar') act.forEach(function (f) { sh.getRange(f.fila, 13).setValue('Anulado'); });
+  var id = 'D' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss');
+  var tipoRep = d.modo === 'diferencia' ? 'Diferencia' : (d.modo === 'reemplazar' ? 'Reemplazo' : 'Normal');
   var tTxt = tipo === '%' ? val + '%' : val + ' lb';
   var filas = tr.map(function (t, i) {
-    return [id, parseFecha(fecha), total, tTxt, taraLb, totalT, i + 1, String(t.placa || ''), String(t.licencia || ''), r1(t.libras), user.nombre, new Date()];
+    return [id, parseFecha(fecha), base, tTxt, taraLb, enviado, i + 1, t.placa, t.licencia, t.destino, t.libras, tipoRep, 'Activo',
+      user.nombre, new Date(), '', firma];
   });
   sh.getRange(sh.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
+  guardarTransportes(tr);
 
   var cfg = leerConfig();
   var lineas = function (o) { return Object.keys(o).map(function (k) { return '  ' + k + ': ' + r1(o[k]) + ' lb'; }).join('\n') || '  —'; };
-  var txt = cfg.finca_nombre + '\nReporte de pesaje del ' + fecha + '\n\n' +
-    'Total pesado: ' + total + ' lb (' + regs.length + ' entregas, ' + base.cortadores + ' cortadores)\n' +
-    'Tara: ' + (tipo === '%' ? val + '% = ' : '') + taraLb + ' lb\n' +
-    'TOTAL CON TARA: ' + totalT + ' lb\n\nPor zona:\n' + lineas(porZona) + '\n\nPor pesador:\n' + lineas(porPesador) +
-    '\n\nTransportes:\n' + tr.map(function (t, i) { return '  ' + (i + 1) + '. Placa ' + t.placa + ' · Licencia ' + t.licencia + ' · ' + r1(t.libras) + ' lb'; }).join('\n') +
-    '\n\nRegistrado por ' + user.nombre;
+  var titulo = { Normal: '', Diferencia: ' · DIFERENCIA', Reemplazo: ' · CORREGIDO (reemplaza al anterior)' }[tipoRep];
+  var txt = cfg.finca_nombre + '\nReporte de pesaje · ' + fechaTexto(fecha) + titulo + '\n\n' +
+    (tipoRep === 'Diferencia' ? 'Diferencia sobre lo ya reportado (' + previo.pesoReal + ' lb reales)\n' : '') +
+    'Peso real: ' + base + ' lb' + (tipoRep === 'Diferencia' ? '' : ' (' + regs.length + ' entregas, ' + base0.cortadores + ' cortadores)') + '\n' +
+    'Tara: ' + (tipo === '%' ? val + '% · ' : '') + taraLb + ' lb\n' +
+    'PESO ENVIADO: ' + enviado + ' lb\n\nTotal por zona (día completo):\n' + lineas(porZona) + '\n\nPesador:\n' + lineas(porPesador) +
+    '\n\nTransportes:\n' + tr.map(function (t, i) {
+      return '  ' + (i + 1) + '. ' + t.libras + ' lb' + (t.placa ? ' · Placa ' + t.placa : '') + (t.licencia ? ' · Licencia ' + t.licencia : '') + (t.destino ? ' · ' + t.destino : '');
+    }).join('\n') + '\n\nRegistrado por ' + user.nombre;
   var correos = leerUsuarios().filter(function (u) { return u.activo && u.recibeReportes && u.correo; }).map(function (u) { return u.correo; });
-  var enviado = 'No: ningún usuario con correo y "Recibe reportes"';
+  var env = 'No: ningún usuario con correo y "Recibe reportes"';
   if (correos.length) {
-    try { MailApp.sendEmail(correos.join(','), 'Reporte de pesaje ' + fecha + ' · ' + cfg.finca_nombre, txt); enviado = 'Sí, a ' + correos.join(', '); }
-    catch (e) { enviado = 'Error al enviar: ' + e.message; }
+    try { MailApp.sendEmail(correos.join(','), 'Reporte de pesaje ' + fechaTexto(fecha) + titulo + ' · ' + cfg.finca_nombre, txt); env = 'Sí, a ' + correos.join(', '); }
+    catch (e) { env = 'Error al enviar: ' + e.message; }
   }
-  bitacora(user.usuario, 'Reporte del día', id + ' · ' + totalT + ' lb · ' + tr.length + ' transporte(s)');
-  return { ok: true, id: id, texto: txt, enviado: enviado };
+  bitacora(user.usuario, 'Reporte del día', id + ' · ' + tipoRep + ' · ' + enviado + ' lb');
+  return { ok: true, id: id, texto: txt, enviado: env };
+}
+
+function fechasConReporte() {
+  var o = {};
+  filasDe('Despachos', 13).forEach(function (f) { if (f[12] === 'Activo') o[fmt(f[1])] = true; });
+  return o;
+}
+
+function marcarReporteModificado(fecha, quien) {
+  var sh = hoja('Despachos');
+  if (sh.getLastRow() < 2) return;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 13).getValues().forEach(function (f, k) {
+    if (fmt(f[1]) === fecha && f[12] === 'Activo') sh.getRange(k + 2, 16).setValue('Modificado: pesada eliminada por ' + quien);
+  });
+}
+
+function fechaTexto(fecha) {
+  var dias = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  var t = String(fecha).split('-');
+  return dias[parseFecha(fecha).getDay()] + ' ' + t[2] + '-' + t[1] + '-' + t[0];
+}
+
+// ── Pesajes, cortadores desde la app, zonas, destinos y transportes ──
+function registrarPesaje(user, r) {
+  var sh = hoja('Pesajes');
+  var ids = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (f) { return f[0]; }) : [];
+  var k = ids.indexOf(r.pesajeId);
+  if (r.tipo === 'PESAJE_ABRE') {
+    if (k < 0) sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), r.hora, '', 'Abierto']);
+  } else if (k >= 0) {
+    sh.getRange(k + 2, 8, 1, 2).setValues([[r.hora, 'Cerrado']]);
+  } else {
+    sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), '', r.hora, 'Cerrado']);
+  }
+}
+
+function crearCortadorDesdeApp(user, r) {
+  var estado = user.permisos.indexOf('cortadores') >= 0 ? 'Aprobado' : 'Pendiente';
+  hoja('Cortadores').appendRow([r.cortadorId, String(r.cortadorNombre || '').trim(), String(r.telefono || ''), r.zonaId || '', 'Sí', '',
+    new Date(), String(r.dui || ''), estado, user.nombre]);
+  bitacora(user.usuario, 'Cortador desde la app', r.cortadorId + ' ' + r.cortadorNombre + ' (' + estado + ')');
+  return { id: r.cortadorId, nombre: r.cortadorNombre };
+}
+
+function apiAprobarCortador(user, d) {
+  var sh = hoja('Cortadores');
+  var ids = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 1).getValues().map(function (f) { return f[0]; });
+  var k = ids.indexOf(d.id);
+  if (k < 0) return { ok: false, error: 'Cortador no encontrado.' };
+  sh.getRange(k + 2, 9).setValue('Aprobado');
+  bitacora(user.usuario, 'Aprobar cortador', d.id);
+  return { ok: true };
+}
+
+function apiEliminarZona(user, d) {
+  if (hashPin(String(d.pin || ''), user.sal) !== user.hash) return { ok: false, error: 'Clave incorrecta.' };
+  var sh = hoja('Zonas');
+  var filas = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 5).getValues();
+  var k = filas.map(function (f) { return f[0]; }).indexOf(d.id);
+  if (k < 0) return { ok: false, error: 'Zona no encontrada.' };
+  if (filas[k][4] === 'Sí') return { ok: false, error: 'No se puede eliminar la zona principal. Marca otra como principal primero.' };
+  sh.getRange(k + 2, 4).setValue('No');
+  sh.getRange(k + 2, 7).setValue('Sí');
+  bitacora(user.usuario, 'Eliminar zona', d.id + ' ' + filas[k][1]);
+  return { ok: true };
+}
+
+function leerDestinos() {
+  return filasDe('Destinos', 5).filter(function (f) { return f[0]; }).map(function (f) {
+    return { id: f[0], nombre: f[1], tipo: f[2], contacto: String(f[3] || ''), activo: f[4] !== 'No' };
+  });
+}
+
+function apiGuardarDestino(user, d) {
+  if (!String(d.nombre || '').trim()) return { ok: false, error: 'El nombre es obligatorio.' };
+  var sh = hoja('Destinos');
+  var fila = [String(d.nombre).trim(), d.tipo === 'Cliente' ? 'Cliente' : 'Beneficio', String(d.contacto || '').trim(), d.activo === false ? 'No' : 'Sí'];
+  var ids = leerDestinos().map(function (x) { return x.id; });
+  if (d.id) {
+    var k = ids.indexOf(d.id);
+    if (k < 0) return { ok: false, error: 'Destino no encontrado.' };
+    sh.getRange(k + 2, 2, 1, 4).setValues([fila]);
+  } else sh.appendRow([siguienteId(ids, 'B', 2)].concat(fila));
+  bitacora(user.usuario, 'Guardar destino', fila[0]);
+  return { ok: true };
+}
+
+function leerTransportes() {
+  return filasDe('Transportes', 2).filter(function (f) { return f[0]; }).map(function (f) { return { placa: String(f[0]), licencia: String(f[1] || '') }; });
+}
+
+function guardarTransportes(tr) {
+  var sh = hoja('Transportes');
+  var placas = leerTransportes().map(function (t) { return t.placa; });
+  tr.forEach(function (t) {
+    if (!t.placa) return;
+    var k = placas.indexOf(t.placa);
+    if (k < 0) { sh.appendRow([t.placa, t.licencia, new Date()]); placas.push(t.placa); }
+    else sh.getRange(k + 2, 2, 1, 2).setValues([[t.licencia || sh.getRange(k + 2, 2).getValue(), new Date()]]);
+  });
+}
+
+function catalogo(user) {
+  var conRep = fechasConReporte();
+  return { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()), user: publicoUsuario(user),
+    destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(conRep) };
+}
+
+/** Crea hojas y columnas nuevas al actualizar la versión (sin tocar datos). */
+function asegurarEsquema() {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('esquema') === VERSION) return;
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var dv = ss.getSheetByName('Despachos');
+  if (dv && dv.getLastColumn() > 0 && dv.getRange(1, 10).getValue() !== 'Destino') dv.setName('Despachos v1 (prueba)');
+  Object.keys(HOJAS).forEach(function (n) {
+    var sh = ss.getSheetByName(n) || ss.insertSheet(n);
+    var enc = HOJAS[n], ult = sh.getLastColumn();
+    if (ult < enc.length) sh.getRange(1, ult + 1, 1, enc.length - ult).setValues([enc.slice(ult)]);
+    sh.getRange(1, 1, 1, enc.length).setFontWeight('bold').setBackground('#3b2a20').setFontColor('#ffffff').setWrap(true);
+    sh.setFrozenRows(1);
+  });
+  hoja('Cortadores').getRange('H:H').setNumberFormat('@');
+  p.setProperty('esquema', VERSION);
 }
 
 function r1(n) { return Math.round(Number(n || 0) * 10) / 10; }
@@ -605,14 +748,16 @@ function leerConfig() {
 }
 
 function leerZonas() {
-  return filasDe('Zonas', 5).filter(function (f) { return f[0]; }).map(function (f) {
-    return { id: f[0], nombre: f[1], encargado: f[2], activa: f[3] !== 'No', principal: f[4] === 'Sí' };
+  return filasDe('Zonas', 7).filter(function (f) { return f[0]; }).map(function (f) {
+    return { id: f[0], nombre: f[1], encargado: f[2], activa: f[3] !== 'No' && f[6] !== 'Sí', principal: f[4] === 'Sí',
+      municipio: f[5] || '', eliminada: f[6] === 'Sí' };
   });
 }
 
 function leerCortadores() {
-  return filasDe('Cortadores', 8).filter(function (f) { return f[0]; }).map(function (f) {
-    return { id: f[0], nombre: f[1], telefono: String(f[2]), zonaId: f[3], activo: f[4] !== 'No', notas: f[5], dui: String(f[7] || '') };
+  return filasDe('Cortadores', 10).filter(function (f) { return f[0]; }).map(function (f) {
+    return { id: f[0], nombre: f[1], telefono: String(f[2]), zonaId: f[3], activo: f[4] !== 'No', notas: f[5], dui: String(f[7] || ''),
+      estado: f[8] || 'Aprobado', creadoPor: f[9] || '' };
   });
 }
 
