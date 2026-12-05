@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#3b2a20">
+<title>Corte de Café</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{
+  --cafe:#3b2a20; --cafe2:#5a4033; --crema:#faf6ef; --papel:#ffffff; --linea:#e7ddd0;
+  --verde:#2f6b4a; --verde-claro:#e4f1e8; --cereza:#b8392b; --cereza-claro:#fbe7e3;
+  --ambar:#b7791f; --ambar-claro:#fdf3dc; --texto:#2a201a; --suave:#7a6a5d;
+  --r:14px; --sombra:0 1px 2px rgba(59,42,32,.08),0 4px 14px rgba(59,42,32,.06);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--crema);color:var(--texto);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:17px;line-height:1.4}
+button,input,select,textarea{font:inherit;color:inherit}
+.app{max-width:560px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+header.top{background:var(--cafe);color:#fff;padding:14px 16px 16px;position:sticky;top:0;z-index:5}
+.top-row{display:flex;align-items:center;gap:10px}
+.top h1{font-size:18px;margin:0;flex:1;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top .sub{font-size:13px;opacity:.8;margin-top:2px}
+.back{background:rgba(255,255,255,.12);border:0;color:#fff;width:40px;height:40px;border-radius:10px;font-size:22px;cursor:pointer}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:5px 10px;border-radius:99px;background:rgba(255,255,255,.14);white-space:nowrap}
+.pill i{width:9px;height:9px;border-radius:50%;background:#9ca3af;display:inline-block}
+.pill.on i{background:#4ade80}.pill.off i{background:#f87171}.pill.sync i{background:#fbbf24}
+main{flex:1;padding:16px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--papel);border-radius:var(--r);box-shadow:var(--sombra);padding:16px}
+.card h2{font-size:15px;margin:0 0 10px;color:var(--suave);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{background:var(--papel);border:0;border-radius:var(--r);box-shadow:var(--sombra);padding:18px 14px;text-align:left;cursor:pointer;min-height:96px;display:flex;flex-direction:column;justify-content:space-between}
+.tile .ico{font-size:26px}.tile b{font-size:16px;display:block;margin-top:8px}
+.tile.main{grid-column:1/-1;background:var(--verde);color:#fff;min-height:110px}
+.tile.main b{font-size:21px}
+.tile small{color:var(--suave);font-size:13px}.tile.main small{color:#d6eadc}
+.btn{border:0;border-radius:12px;padding:14px 18px;font-weight:600;cursor:pointer;background:var(--cafe);color:#fff;width:100%;font-size:17px}
+.btn.verde{background:var(--verde)}.btn.rojo{background:var(--cereza)}
+.btn.sec{background:#efe7dc;color:var(--cafe)}.btn.chico{width:auto;padding:9px 14px;font-size:15px}
+.btn:disabled{opacity:.5}
+.big{font-size:22px;padding:18px}
+label.f{display:block;font-size:14px;color:var(--suave);margin:12px 0 6px;font-weight:600}
+input.i,select.i,textarea.i{width:100%;padding:13px 14px;border:1.5px solid var(--linea);border-radius:12px;background:#fff;font-size:17px}
+input.i:focus,select.i:focus,textarea.i:focus{outline:none;border-color:var(--verde)}
+input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;letter-spacing:.02em}
+.row{display:flex;gap:10px;align-items:center}
+.row>*{flex:1}
+.lista{display:flex;flex-direction:column}
+.item{display:flex;align-items:center;gap:12px;padding:13px 4px;border-bottom:1px solid var(--linea)}
+.item:last-child{border-bottom:0}
+.item .t{flex:1;min-width:0}.item .t b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .t small{color:var(--suave);font-size:13px}
+.item .n{font-weight:700;font-size:18px;white-space:nowrap}
+.item.tap{cursor:pointer}.item.tap:active{background:#f6f0e7}
+.anulado .t b,.anulado .n{text-decoration:line-through;color:var(--suave)}
+.tag{font-size:12px;padding:2px 8px;border-radius:99px;font-weight:600;white-space:nowrap}
+.tag.ok{background:var(--verde-claro);color:var(--verde)}.tag.pend{background:var(--ambar-claro);color:var(--ambar)}
+.tag.err{background:var(--cereza-claro);color:var(--cereza)}.tag.gris{background:#eee;color:#666}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.kpi{background:var(--papel);border-radius:12px;padding:12px;box-shadow:var(--sombra);text-align:center}
+.kpi b{display:block;font-size:22px}.kpi small{color:var(--suave);font-size:12px}
+.aviso{border-radius:12px;padding:12px 14px;font-size:15px}
+.aviso.amb{background:var(--ambar-claro);color:#7a5210}.aviso.rojo{background:var(--cereza-claro);color:#8a2a1f}
+.aviso.verde{background:var(--verde-claro);color:#1f4d34}.aviso.cafe{background:#efe7dc;color:var(--cafe)}
+.sel-cortador{display:flex;align-items:center;gap:12px;background:var(--verde-claro);border-radius:12px;padding:12px 14px}
+.sel-cortador b{font-size:19px;flex:1}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1.5px solid var(--linea);background:#fff;border-radius:99px;padding:8px 14px;cursor:pointer;font-size:15px}
+.chip.act{background:var(--cafe);border-color:var(--cafe);color:#fff}
+.check{display:flex;align-items:center;gap:12px;padding:10px 2px;cursor:pointer}
+.check input{width:22px;height:22px;accent-color:var(--verde)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(120px);background:var(--cafe);color:#fff;padding:14px 20px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.25);transition:transform .25s;z-index:50;max-width:92%;font-weight:600}
+.toast.show{transform:translateX(-50%) translateY(0)}
+.toast.ok{background:var(--verde)}.toast.err{background:var(--cereza)}
+.modal-bg{position:fixed;inset:0;background:rgba(30,20,15,.5);display:flex;align-items:flex-end;justify-content:center;z-index:40}
+.modal{background:#fff;width:100%;max-width:560px;border-radius:18px 18px 0 0;padding:20px 18px 26px;max-height:90vh;overflow:auto}
+.modal h3{margin:0 0 6px;font-size:20px}
+.muted{color:var(--suave);font-size:14px}
+.demo-bar{background:var(--ambar);color:#fff;font-size:13px;padding:6px 12px;display:flex;align-items:center;gap:10px;justify-content:space-between}
+.demo-bar label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.bar{height:8px;background:#efe7dc;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--verde)}
+.center{text-align:center}
+.logo{font-size:54px;text-align:center;margin:24px 0 4px}
+.hidden{display:none!important}
+.foot{display:flex;gap:10px;padding:0 16px 22px}
+.link{background:none;border:0;color:var(--cafe2);text-decoration:underline;cursor:pointer;font-size:15px;padding:8px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div id="demoBar" class="demo-bar hidden">
+    <span>🧪 MODO DEMOSTRACIÓN</span>
+    <label><input type="checkbox" id="simOffline"> Simular sin señal</label>
+  </div>
+  <div id="vista"></div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+/* =========================================================
+   CONTROL DE CORTE DE CAFÉ · App del pesador · v1.0.0
+   Guarda todo en el teléfono (IndexedDB) y sincroniza con
+   Google Sheets cuando hay señal. Nunca borra un registro
+   local hasta que el servidor confirma que lo recibió.
+   ========================================================= */
+const VERSION = '1.0.1';
+const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
+const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
+  periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
+
+/* ---------------- Utilidades ---------------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
+  'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16)}));
+const pad = n => String(n).padStart(2,'0');
+const hoyTxt = (d=new Date()) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const horaTxt = (d=new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const lb = n => (Math.round(Number(n||0)*10)/10).toLocaleString('es-SV',{maximumFractionDigits:1}) + ' lb';
+const usd = n => '$' + Number(n||0).toLocaleString('es-SV',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fechaLarga = t => { const [y,m,d]=t.split('-').map(Number); return new Date(y,m-1,d).toLocaleDateString('es-SV',{weekday:'long',day:'numeric',month:'long'}); };
+
+function toast(msg, tipo='') {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast show ' + tipo;
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast ' + tipo, 2600);
+}
+function modal(html) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal">${html}</div>`;
+  bg.addEventListener('click', e => { if (e.target === bg) bg.remove(); });
+  document.body.appendChild(bg); return bg;
+}
+function confirmar(titulo, texto, ok='Sí, continuar', clase='rojo') {
+  return new Promise(res => {
+    const m = modal(`<h3>${esc(titulo)}</h3><p class="muted">${esc(texto)}</p>
+      <div class="row" style="margin-top:16px"><button class="btn sec" data-r="0">Cancelar</button><button class="btn ${clase}" data-r="1">${esc(ok)}</button></div>`);
+    m.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { m.remove(); res(b.dataset.r === '1'); });
+  });
+}
+
+/* ---------------- Almacenamiento local (IndexedDB) ---------------- */
+const DB = (() => {
+  let db = null; const mem = {kv:new Map(), reg:new Map()};
+  const abrir = () => new Promise((res) => {
+    try {
+      const rq = indexedDB.open('corte-cafe', 1);
+      rq.onupgradeneeded = () => {
+        const d = rq.result;
+        d.createObjectStore('kv');
+        const s = d.createObjectStore('registros', {keyPath:'id'});
+        s.createIndex('estado','estado'); s.createIndex('fecha','fecha');
+      };
+      rq.onsuccess = () => { db = rq.result; res(true); };
+      rq.onerror = () => res(false);
+    } catch(e) { res(false); }
+  });
+  const tx = (store, modo, fn) => new Promise((res, rej) => {
+    const t = db.transaction(store, modo); const s = t.objectStore(store); let out;
+    Promise.resolve(fn(s)).then(v => out = v);
+    t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  });
+  const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  return {
+    async init() { const ok = await abrir(); if (navigator.storage?.persist) navigator.storage.persist().catch(()=>{}); return ok; },
+    get usaMemoria() { return !db; },
+    async get(k) { if (!db) return mem.kv.get(k); return tx('kv','readonly', s => req(s.get(k))); },
+    async set(k, v) { if (!db) { mem.kv.set(k, v); return; } return tx('kv','readwrite', s => { s.put(v, k); }); },
+    async del(k) { if (!db) { mem.kv.delete(k); return; } return tx('kv','readwrite', s => { s.delete(k); }); },
+    async putReg(r) { if (!db) { mem.reg.set(r.id, r); return; } return tx('registros','readwrite', s => { s.put(r); }); },
+    async putRegs(list) { if (!db) { list.forEach(r => mem.reg.set(r.id, r)); return; } return tx('registros','readwrite', s => { list.forEach(r => s.put(r)); }); },
+    async delReg(id) { if (!db) { mem.reg.delete(id); return; } return tx('registros','readwrite', s => { s.delete(id); }); },
+    async allRegs() { if (!db) return [...mem.reg.values()]; return tx('registros','readonly', s => req(s.getAll())); },
+  };
+})();
+
+/* ---------------- Servidor de demostración ----------------
+   Imita al script de Google para poder probar la app sin hoja. */
+const Demo = (() => {
+  const KEY = 'corte-demo-db';
+  const sal = 'demo';
+  async function h(pin) { return await hashLocal(pin, sal); }
+  function cargar() { try { return JSON.parse(localStorage.getItem(KEY)); } catch(e) { return null; } }
+  function guardar(d) { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch(e) { Demo._mem = d; } }
+  async function db() {
+    let d = cargar() || Demo._mem;
+    if (!d) {
+      d = {
+        config:{finca_nombre:'Finca Salto la Misericordia',temporada:'2026-2027',hora_reporte:'16:00',libras_max:'300',moneda:'US$'},
+        tarifas:[{desde:hoyTxt(new Date(Date.now()-86400000*30)),tarifa:0.10,por:'Configuración inicial'}],
+        zonas:[{id:'Z01',nombre:'El Naranjito',encargado:'',activa:true,principal:true},
+               {id:'Z02',nombre:'Zona 2 (ejemplo)',encargado:'',activa:true,principal:false},
+               {id:'Z03',nombre:'Zona 3 (ejemplo)',encargado:'',activa:true,principal:false}],
+        cortadores:['María López','José Hernández','Ana Ramírez','Carlos Martínez','Rosa Pérez','Juan García','Marta Díaz','Pedro Flores']
+          .map((n,i)=>({id:'C'+String(i+1).padStart(3,'0'),nombre:n,telefono:'',zonaId:'Z01',activo:true,notas:''})),
+        usuarios:[
+          {id:'U001',nombre:'Administrador (demo)',usuario:'admin',permisos:Object.keys(PERM_NOMBRES),activo:true,recibeReportes:true,correo:'',telegram:'',hash:await h('1234')},
+          {id:'U002',nombre:'Pesador (demo)',usuario:'pesador',permisos:['registrar'],activo:true,recibeReportes:false,correo:'',telegram:'',hash:await h('1111')}],
+        registros:[], sesiones:{}, periodoInicio:hoyTxt(new Date(Date.now()-86400000*3))
+      };
+      guardar(d);
+    }
+    return d;
+  }
+  const pub = u => ({id:u.id,nombre:u.nombre,usuario:u.usuario,permisos:u.permisos,activo:u.activo,recibeReportes:u.recibeReportes,correo:u.correo,telegram:u.telegram,ultimoAcceso:u.ultimoAcceso||''});
+  const sigId = (ids,p,n) => p + String(Math.max(0,...ids.map(i=>Number(String(i).slice(p.length))||0))+1).padStart(n,'0');
+  const tarifaDe = (d,f) => { let t=0; [...d.tarifas].sort((a,b)=>a.desde<b.desde?-1:1).forEach(x=>{ if (x.desde<=f) t=x.tarifa; }); return t; };
+
+  async function call(req) {
+    await new Promise(r => setTimeout(r, 250 + Math.random()*250));
+    if ($('#simOffline')?.checked) throw new Error('Sin conexión (simulada)');
+    const d = await db();
+    const a = req.action;
+    if (a === 'ping') return {ok:true};
+    if (a === 'login') {
+      const u = d.usuarios.find(x => x.usuario === String(req.usuario||'').toLowerCase());
+      if (!u || !u.activo || u.hash !== await h(req.pin)) return {ok:false,error:'Usuario o clave incorrectos.'};
+      const token = uuid(); d.sesiones[token] = u.id; u.ultimoAcceso = new Date().toLocaleString('es-SV'); guardar(d);
+      return {ok:true,token,expira:Date.now()+30*86400000,user:pub(u)};
+    }
+    const user = d.usuarios.find(x => x.id === d.sesiones[req.token]);
+    if (!user || !user.activo) return {ok:false,error:'SESION',mensaje:'Sesión vencida. Vuelve a entrar.'};
+    const tiene = p => user.permisos.includes(p);
+    const sinPermiso = {ok:false,error:'No tienes permiso para esta sección.'};
+    const cat = () => ({zonas:d.zonas,cortadores:d.cortadores,config:d.config,tarifa:tarifaDe(d,hoyTxt()),user:pub(user)});
+    switch (a) {
+      case 'bootstrap': return {ok:true,...cat(),permisosDisponibles:PERM_NOMBRES};
+      case 'sync': {
+        const out = {ok:true,aceptados:[],rechazados:[]};
+        const ex = new Map(d.registros.map(r=>[r.id,r]));
+        const anul = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA));
+        for (const r of (req.registros||[])) {
+          if (ex.has(r.id)) { out.aceptados.push(r.id); continue; }
+          if (!tiene('registrar')) { out.rechazados.push({id:r.id,motivo:'Sin permiso para registrar'}); continue; }
+          let err = null;
+          if (r.tipo === 'ANULACION') {
+            if (!ex.has(r.anulaA)) err = 'La pesada a anular no existe todavía';
+            else if (anul.has(r.anulaA)) err = 'Esa pesada ya estaba anulada';
+          } else {
+            if (!(r.libras > 0)) err = 'Libras inválidas';
+            else if (r.libras > Number(d.config.libras_max)) err = 'Más de '+d.config.libras_max+' lb en una sola pesada';
+            else if (!d.cortadores.find(c=>c.id===r.cortadorId)) err = 'Cortador no registrado';
+            else if (!d.zonas.find(z=>z.id===r.zonaId)) err = 'Zona no registrada';
+          }
+          if (err) { out.rechazados.push({id:r.id,motivo:err}); continue; }
+          const n = {...r, usuarioId:user.id, usuarioNombre:user.nombre}; delete n.estado;
+          d.registros.push(n); ex.set(r.id,n); if (r.tipo==='ANULACION') anul.add(r.anulaA);
+          out.aceptados.push(r.id);
+        }
+        guardar(d); return {...out,...cat()};
+      }
+      case 'resumen': {
+        if (!tiene('reportes')) return sinPermiso;
+        const hoy = req.fecha || hoyTxt();
+        const anul = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA));
+        const netos = d.registros.filter(r=>r.tipo!=='ANULACION' && !anul.has(r.id));
+        const r = {ok:true,fecha:hoy,periodo:{id:'P001',inicio:d.periodoInicio},
+          hoy:{libras:0,entregas:0,cortadores:0,monto:0,porZona:{},porPesador:{},top:[]},acumulado:{libras:0,monto:0,porZona:{}}};
+        const ch = {};
+        netos.forEach(g => {
+          const m = g.libras * tarifaDe(d,g.fecha);
+          if (g.fecha === hoy) { r.hoy.libras+=g.libras; r.hoy.entregas++; r.hoy.monto+=m;
+            r.hoy.porZona[g.zonaNombre]=(r.hoy.porZona[g.zonaNombre]||0)+g.libras;
+            r.hoy.porPesador[g.usuarioNombre]=(r.hoy.porPesador[g.usuarioNombre]||0)+g.libras;
+            ch[g.cortadorNombre]=(ch[g.cortadorNombre]||0)+g.libras; }
+          if (g.fecha >= d.periodoInicio && g.fecha <= hoy) { r.acumulado.libras+=g.libras; r.acumulado.monto+=m;
+            r.acumulado.porZona[g.zonaNombre]=(r.acumulado.porZona[g.zonaNombre]||0)+g.libras; }
+        });
+        r.hoy.cortadores = Object.keys(ch).length;
+        r.hoy.top = Object.entries(ch).map(([nombre,libras])=>({nombre,libras})).sort((a,b)=>b.libras-a.libras).slice(0,5);
+        return r;
+      }
+      case 'listar': {
+        const need = {usuarios:'usuarios',cortadores:'cortadores',zonas:'zonas',tarifas:'config',config:'config'}[req.tipo];
+        if (!tiene(need)) return sinPermiso;
+        if (req.tipo==='usuarios') return {ok:true,items:d.usuarios.map(pub),permisosDisponibles:PERM_NOMBRES};
+        if (req.tipo==='cortadores') return {ok:true,items:d.cortadores};
+        if (req.tipo==='zonas') return {ok:true,items:d.zonas};
+        if (req.tipo==='tarifas') return {ok:true,items:d.tarifas};
+        return {ok:true,config:d.config};
+      }
+      case 'guardarCortador': {
+        if (!tiene('cortadores')) return sinPermiso;
+        const x = req.datos; if (!x.nombre?.trim()) return {ok:false,error:'El nombre es obligatorio.'};
+        const dup = d.cortadores.find(c => c.id !== x.id && norm(c.nombre) === norm(x.nombre));
+        if (dup) return {ok:false,error:`Ya existe un cortador con ese nombre (${dup.id}). Agrega un apellido o apodo para distinguirlo.`};
+        if (x.id) Object.assign(d.cortadores.find(c=>c.id===x.id), {...x, nombre:x.nombre.trim()});
+        else d.cortadores.push({...x, nombre:x.nombre.trim(), id:sigId(d.cortadores.map(c=>c.id),'C',3), activo:x.activo!==false});
+        guardar(d); return {ok:true};
+      }
+      case 'guardarZona': {
+        if (!tiene('zonas')) return sinPermiso;
+        const x = req.datos; if (!x.nombre?.trim()) return {ok:false,error:'El nombre es obligatorio.'};
+        if (x.principal && x.activa===false) return {ok:false,error:'La zona principal debe estar activa.'};
+        let id = x.id;
+        if (id) Object.assign(d.zonas.find(z=>z.id===id), x);
+        else { id = sigId(d.zonas.map(z=>z.id),'Z',2); d.zonas.push({...x,id}); }
+        if (x.principal) d.zonas.forEach(z => { if (z.id !== id) z.principal = false; });
+        guardar(d); return {ok:true};
+      }
+      case 'guardarUsuario': {
+        if (!tiene('usuarios')) return sinPermiso;
+        const x = req.datos; const login = String(x.usuario||'').trim().toLowerCase();
+        if (!x.nombre?.trim() || !login) return {ok:false,error:'Nombre y usuario son obligatorios.'};
+        if (!/^[a-z0-9._-]{3,20}$/.test(login)) return {ok:false,error:'El usuario debe tener de 3 a 20 letras o números, sin espacios.'};
+        if (x.pin && !/^\d{4,8}$/.test(x.pin)) return {ok:false,error:'La clave debe tener de 4 a 8 números.'};
+        if (d.usuarios.find(u => u.usuario === login && u.id !== x.id)) return {ok:false,error:'Ese nombre de usuario ya existe.'};
+        if (!x.id) {
+          if (!x.pin) return {ok:false,error:'Asigna una clave al nuevo usuario.'};
+          d.usuarios.push({...x,usuario:login,id:sigId(d.usuarios.map(u=>u.id),'U',3),activo:true,hash:await h(x.pin)});
+        } else {
+          const u = d.usuarios.find(u=>u.id===x.id);
+          if (u.id === user.id && (!x.permisos.includes('usuarios') || x.activo===false)) return {ok:false,error:'No puedes quitarte tu propio acceso de administrador.'};
+          Object.assign(u, {...x, usuario:login}); if (x.pin) u.hash = await h(x.pin); delete u.pin;
+        }
+        guardar(d); return {ok:true};
+      }
+      case 'guardarConfig': {
+        if (!tiene('config')) return sinPermiso;
+        if (req.datos.hora_reporte && !/^([01]\d|2[0-3]):[0-5]\d$/.test(req.datos.hora_reporte)) return {ok:false,error:'Hora inválida.'};
+        Object.assign(d.config, req.datos); guardar(d); return {ok:true,config:d.config};
+      }
+      case 'nuevaTarifa': {
+        if (!tiene('config')) return sinPermiso;
+        const t = Number(req.datos.tarifa); if (!(t>0 && t<10)) return {ok:false,error:'Tarifa inválida.'};
+        d.tarifas.push({desde:req.datos.desde,tarifa:t,por:user.nombre}); guardar(d); return {ok:true,tarifa:tarifaDe(d,hoyTxt())};
+      }
+      case 'logout': delete d.sesiones[req.token]; guardar(d); return {ok:true};
+    }
+    return {ok:false,error:'Acción desconocida'};
+  }
+  return { call, reset(){ localStorage.removeItem(KEY); Demo._mem = null; } };
+})();
+
+/* ---------------- Cifrado local de la clave (para entrar sin señal) ---------------- */
+async function hashLocal(pin, sal) {
+  const enc = new TextEncoder();
+  if (crypto.subtle) {
+    const key = await crypto.subtle.importKey('raw', enc.encode(String(pin)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({name:'PBKDF2', salt:enc.encode(String(sal)), iterations:120000, hash:'SHA-256'}, key, 256);
+    return btoa(String.fromCharCode(...new Uint8Array(bits)));
+  }
+  // Respaldo simple si el navegador no ofrece cifrado (solo ocurre fuera de https)
+  let x = 0; const s = sal + ':' + pin; for (let i=0;i<s.length;i++) x = (x*31 + s.charCodeAt(i)) | 0; return 'w' + x;
+}
+
+/* ---------------- Estado ---------------- */
+const S = {
+  apiUrl:null, demo:false, device:null, session:null, cat:null, zonaDia:null,
+  online:navigator.onLine, syncing:false, ultimaSync:null, pendientes:0, rechazados:0, pila:[]
+};
+
+/* ---------------- Comunicación con el servidor ---------------- */
+async function api(body) {
+  if (S.demo) return Demo.call(body);
+  if (!S.apiUrl) throw new Error('Sin servidor configurado');
+  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const r = await fetch(S.apiUrl, {method:'POST', body:JSON.stringify(body), headers:{'Content-Type':'text/plain;charset=utf-8'}, signal:ctl.signal, redirect:'follow'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(to); }
+}
+async function apiSesion(body) {
+  const r = await api({...body, token:S.session?.token});
+  if (r && r.error === 'SESION') { await sesionVencida(); throw new Error(r.mensaje); }
+  return r;
+}
+
+/* ---------------- Sincronización ---------------- */
+async function contar() {
+  const regs = await DB.allRegs();
+  S.pendientes = regs.filter(r => r.estado === 'pendiente').length;
+  S.rechazados = regs.filter(r => r.estado === 'rechazado').length;
+  pintarEstado();
+}
+
+async function sincronizar(manual=false) {
+  if (S.syncing) return;
+  if (!S.demo && !navigator.onLine) { S.online = false; pintarEstado(); if (manual) toast('Sin señal. Los datos siguen guardados en el teléfono.'); return; }
+  S.syncing = true; pintarEstado();
+  try {
+    const regs = (await DB.allRegs()).filter(r => r.estado === 'pendiente').sort((a,b) => a.creado < b.creado ? -1 : 1);
+    const cuentas = (await DB.get('cuentas')) || {};
+    // Agrupar por usuario: cada pesada se envía con la sesión de quien la registró
+    const grupos = {};
+    regs.forEach(r => (grupos[r.usuarioLogin] = grupos[r.usuarioLogin] || []).push(r));
+    let enviados = 0, rechazados = 0, sinSesion = [];
+    for (const login of Object.keys(grupos)) {
+      const token = cuentas[login]?.token;
+      if (!token) { sinSesion.push(login); continue; }
+      const lista = grupos[login];
+      for (let i = 0; i < lista.length; i += 100) {
+        const lote = lista.slice(i, i+100);
+        const res = await api({action:'sync', token, registros:lote.map(limpiarParaEnvio)});
+        if (res.error === 'SESION') { cuentas[login].token = null; await DB.set('cuentas', cuentas); sinSesion.push(login); break; }
+        if (!res.ok) throw new Error(res.error || 'Error al sincronizar');
+        const ahora = new Date().toISOString();
+        const acept = new Set(res.aceptados), rech = new Map(res.rechazados.map(x => [x.id, x.motivo]));
+        const cambios = lote.filter(r => acept.has(r.id) || rech.has(r.id)).map(r => acept.has(r.id)
+          ? {...r, estado:'enviado', enviadoEn:ahora, motivoRechazo:''}
+          : {...r, estado:'rechazado', motivoRechazo:rech.get(r.id)});
+        await DB.putRegs(cambios);
+        enviados += res.aceptados.length; rechazados += res.rechazados.length;
+        if (login === S.session?.user?.usuario) await guardarCatalogos(res);
+      }
+    }
+    // Refrescar catálogos aunque no haya nada que enviar
+    if (S.session?.token && !Object.keys(grupos).includes(S.session.user.usuario)) {
+      const res = await api({action:'sync', token:S.session.token, registros:[]});
+      if (res.ok) await guardarCatalogos(res);
+      else if (res.error === 'SESION') await sesionVencida();
+    }
+    S.online = true; S.ultimaSync = new Date().toISOString(); await DB.set('ultimaSync', S.ultimaSync);
+    if (manual || enviados) toast(enviados ? `✓ ${enviados} registro(s) enviados` : 'Todo está al día ✓', 'ok');
+    if (rechazados) toast(`⚠ ${rechazados} registro(s) con problemas. Revisa "Pendientes".`, 'err');
+    if (sinSesion.length && manual) toast(`El usuario ${sinSesion.join(', ')} debe volver a entrar con señal para enviar sus datos.`, 'err');
+  } catch (e) {
+    S.online = false;
+    if (manual) toast('No se pudo conectar. Los datos siguen guardados en el teléfono.', 'err');
+  } finally {
+    S.syncing = false; await contar(); refrescarVista();
+  }
+}
+function limpiarParaEnvio(r) {
+  const {estado, motivoRechazo, enviadoEn, ...x} = r; return x;
+}
+async function guardarCatalogos(res) {
+  if (!res || !res.zonas) return;
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa};
+  await DB.set('catalogos', S.cat);
+  if (res.user && S.session) {
+    S.session.user = res.user; await DB.set('session', S.session);
+    const cuentas = (await DB.get('cuentas')) || {};
+    if (cuentas[res.user.usuario]) { cuentas[res.user.usuario].user = res.user; await DB.set('cuentas', cuentas); }
+  }
+}
+async function sesionVencida() {
+  if (!S.session) return;
+  const cuentas = (await DB.get('cuentas')) || {};
+  if (cuentas[S.session.user.usuario]) { cuentas[S.session.user.usuario].token = null; await DB.set('cuentas', cuentas); }
+  S.session.token = null; await DB.set('session', S.session);
+  toast('Tu sesión venció. Vuelve a entrar cuando tengas señal.', 'err');
+}
+
+/* ---------------- Navegación ---------------- */
+function ir(nombre, ...args) { S.pila.push([nombre, args]); render(); }
+function atras() { S.pila.pop(); if (!S.pila.length) S.pila.push(['inicio',[]]); render(); }
+function reemplazar(nombre, ...args) { S.pila = [[nombre, args]]; render(); }
+function render() { const [n, a] = S.pila[S.pila.length-1]; window.scrollTo(0,0); Vistas[n](...a); }
+function refrescarVista() { const v = S.pila[S.pila.length-1]; if (v && ['inicio','hoy','pendientes'].includes(v[0])) render(); }
+const puede = p => !!S.session?.user?.permisos?.includes(p);
+
+function cabecera(titulo, sub='', conAtras=true) {
+  return `<header class="top"><div class="top-row">
+    ${conAtras ? '<button class="back" onclick="atras()" aria-label="Atrás">‹</button>' : ''}
+    <div style="flex:1;min-width:0"><h1>${esc(titulo)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>
+    <span id="estado" class="pill"></span></div></header>`;
+}
+function pintarEstado() {
+  const el = $('#estado'); if (!el) return;
+  let cls = 'off', txt = 'Sin señal';
+  if (S.syncing) { cls = 'sync'; txt = 'Enviando…'; }
+  else if (S.online && (S.demo || navigator.onLine)) { cls = 'on'; txt = 'En línea'; }
+  if (S.pendientes) txt += ` · ${S.pendientes}⏳`;
+  el.className = 'pill ' + cls; el.innerHTML = `<i></i>${txt}`;
+}
+const V = html => { $('#vista').innerHTML = html; pintarEstado(); };
+
+/* ---------------- Vistas ---------------- */
+const Vistas = {
+
+  /* Primer uso: conectar con la hoja */
+  conectar() {
+    V(`<main>
+      <div class="logo">☕</div>
+      <h2 class="center" style="margin:0">Control de Corte de Café</h2>
+      <p class="center muted" style="margin-top:4px">Configura este teléfono una sola vez.</p>
+      <div class="card">
+        <label class="f">Nombre de este teléfono</label>
+        <input class="i" id="dev" placeholder="Ej. Teléfono 1" value="${esc(S.device?.nombre || '')}">
+        <label class="f">Enlace del sistema (lo da el administrador)</label>
+        <input class="i" id="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(S.apiUrl || '')}">
+        <div style="height:14px"></div>
+        <button class="btn verde" id="b1">Conectar</button>
+      </div>
+      <div class="card">
+        <p class="muted" style="margin-top:0">¿Solo quieres probar cómo funciona?</p>
+        <button class="btn sec" id="b2">Probar en modo demostración</button>
+      </div>
+      <p class="center muted">Versión ${VERSION}</p>
+    </main>`);
+    const guardarDev = async () => {
+      const nombre = $('#dev').value.trim() || 'Teléfono';
+      S.device = {id: S.device?.id || uuid(), nombre}; await DB.set('device', S.device);
+    };
+    $('#b1').onclick = async () => {
+      const url = $('#url').value.trim();
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url)) return toast('El enlace no parece correcto. Debe terminar en /exec', 'err');
+      $('#b1').disabled = true; $('#b1').textContent = 'Probando conexión…';
+      S.apiUrl = url; S.demo = false;
+      try {
+        const r = await api({action:'ping'}); if (!r.ok) throw 0;
+        await guardarDev(); await DB.set('apiUrl', url); await DB.set('demo', false);
+        toast('Conectado ✓', 'ok'); reemplazar('login');
+      } catch(e) { toast('No se pudo conectar. Revisa el enlace y la señal.', 'err'); $('#b1').disabled = false; $('#b1').textContent = 'Conectar'; }
+    };
+    $('#b2').onclick = async () => { S.demo = true; await guardarDev(); await DB.set('demo', true); iniciarDemoBar(); reemplazar('login'); };
+  },
+
+  /* Entrar */
+  async login() {
+    const cuentas = (await DB.get('cuentas')) || {};
+    const conocidas = Object.values(cuentas).map(c => c.user);
+    V(`<main>
+      <div class="logo">☕</div>
+      <h2 class="center" style="margin:0">${esc(S.cat?.config?.finca_nombre || 'Control de Corte de Café')}</h2>
+      <p class="center muted" style="margin-top:4px">${esc(S.device?.nombre || '')}</p>
+      ${S.demo ? `<div class="aviso amb">Prueba con <b>admin</b> / clave <b>1234</b> (todo), o <b>pesador</b> / <b>1111</b> (solo registrar).</div>` : ''}
+      <div class="card">
+        ${conocidas.length ? `<label class="f">Usuarios de este teléfono</label><div class="chips" id="chips">
+          ${conocidas.map(u => `<button class="chip" data-u="${esc(u.usuario)}">${esc(u.nombre)}</button>`).join('')}</div>` : ''}
+        <label class="f">Usuario</label>
+        <input class="i" id="u" autocomplete="username" autocapitalize="none" placeholder="usuario">
+        <label class="f">Clave</label>
+        <input class="i" id="p" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••">
+        <div style="height:14px"></div>
+        <button class="btn verde big" id="b">Entrar</button>
+        <p class="muted center" style="margin-bottom:0">Sin señal solo pueden entrar usuarios que ya entraron antes en este teléfono.</p>
+      </div>
+      <div class="center"><button class="link" id="aj">Ajustes del teléfono</button></div>
+    </main>`);
+    document.querySelectorAll('#chips .chip').forEach(c => c.onclick = () => { $('#u').value = c.dataset.u; $('#p').focus(); });
+    $('#p').onkeydown = e => { if (e.key === 'Enter') $('#b').click(); };
+    $('#aj').onclick = () => ir('ajustesDispositivo');
+    $('#b').onclick = async () => {
+      const usuario = $('#u').value.trim().toLowerCase(), pin = $('#p').value.trim();
+      if (!usuario || !pin) return toast('Escribe usuario y clave', 'err');
+      $('#b').disabled = true; $('#b').textContent = 'Entrando…';
+      try { await entrar(usuario, pin); }
+      catch(e) { toast(e.message, 'err'); $('#b').disabled = false; $('#b').textContent = 'Entrar'; }
+    };
+  },
+
+  /* Ajustes del dispositivo */
+  async ajustesDispositivo() {
+    await contar();
+    V(`${cabecera('Ajustes del teléfono')}
+    <main>
+      <div class="card">
+        <p><b>Teléfono:</b> ${esc(S.device?.nombre)}<br><b>Modo:</b> ${S.demo ? 'Demostración' : 'Conectado a la hoja'}<br>
+        <b>Pendientes de enviar:</b> ${S.pendientes}<br><b>Almacenamiento:</b> ${DB.usaMemoria ? '⚠ temporal (este navegador no permite guardar)' : 'Seguro en el teléfono'}</p>
+        <button class="btn sec" id="cambiar">Cambiar enlace o modo</button>
+      </div>
+      ${S.demo ? `<div class="card"><button class="btn rojo" id="resetDemo">Reiniciar datos de demostración</button></div>` : ''}
+    </main>`);
+    $('#cambiar').onclick = async () => {
+      if (S.pendientes) return toast(`Hay ${S.pendientes} registros sin enviar. Sincroniza antes de cambiar.`, 'err');
+      reemplazar('conectar');
+    };
+    const rd = $('#resetDemo');
+    if (rd) rd.onclick = async () => {
+      if (!await confirmar('Reiniciar demostración', 'Se borran los datos de prueba de este teléfono.')) return;
+      Demo.reset(); for (const r of await DB.allRegs()) await DB.delReg(r.id);
+      await DB.del('cuentas'); await DB.del('session'); await DB.del('catalogos'); S.session = null; S.cat = null;
+      toast('Demostración reiniciada', 'ok'); reemplazar('login');
+    };
+  },
+
+  /* Inicio */
+  async inicio() {
+    await contar();
+    const u = S.session.user; const cfg = S.cat?.config || {};
+    const zonas = (S.cat?.zonas || []).filter(z => z.activa);
+    const zd = await zonaDelDia();
+    const regsHoy = (await DB.allRegs()).filter(r => r.fecha === hoyTxt());
+    const tot = totalesLocales(regsHoy);
+    const tiles = [
+      puede('registrar') && `<button class="tile main" onclick="ir('registrar')"><span class="ico">⚖️</span><div><b>Registrar pesada</b><small>Zona: ${esc(zd?.nombre || '—')}</small></div></button>`,
+      puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas de hoy</b><small>${lb(tot.libras)} · ${tot.entregas} entregas</small></div></button>`,
+      (S.pendientes || S.rechazados) && `<button class="tile" onclick="ir('pendientes')"><span class="ico">${S.rechazados ? '⚠️' : '⏳'}</span><div><b>Pendientes</b><small>${S.pendientes} por enviar${S.rechazados ? ` · ${S.rechazados} con problema` : ''}</small></div></button>`,
+      puede('reportes') && `<button class="tile" onclick="ir('reportes')"><span class="ico">📊</span><div><b>Reportes</b><small>Totales y acumulado</small></div></button>`,
+      puede('cortadores') && `<button class="tile" onclick="ir('cortadores')"><span class="ico">👥</span><div><b>Cortadores</b><small>${(S.cat?.cortadores||[]).filter(c=>c.activo).length} activos</small></div></button>`,
+      puede('zonas') && `<button class="tile" onclick="ir('zonas')"><span class="ico">🗺️</span><div><b>Zonas</b><small>${zonas.length} activas</small></div></button>`,
+      puede('usuarios') && `<button class="tile" onclick="ir('usuarios')"><span class="ico">🔑</span><div><b>Usuarios</b><small>Accesos y claves</small></div></button>`,
+      puede('config') && `<button class="tile" onclick="ir('config')"><span class="ico">⚙️</span><div><b>Configuración</b><small>Tarifa ${usd(S.cat?.tarifa || 0)}/lb</small></div></button>`,
+      (puede('periodos') || puede('pagos')) && `<button class="tile" onclick="toast('Planilla y pagos llegan en la Fase 2')"><span class="ico">🧾</span><div><b>Planilla y pagos</b><small>Próximamente</small></div></button>`,
+    ].filter(Boolean).join('');
+    V(`${cabecera(cfg.finca_nombre || 'Corte de Café', `Hola, ${u.nombre.split(' ')[0]} · ${fechaLarga(hoyTxt())}`, false)}
+    <main>
+      ${!S.session.token ? `<div class="aviso rojo">Tu sesión venció. Puedes seguir registrando, pero para enviar los datos debes <b>salir y volver a entrar con señal</b>.</div>` : ''}
+      ${puede('registrar') ? `<div class="card"><h2>Zona de trabajo de hoy</h2>
+        <select class="i" id="zona">${zonas.map(z => `<option value="${z.id}" ${zd?.id===z.id?'selected':''}>${esc(z.nombre)}${z.principal?' (principal)':''}</option>`).join('')}</select></div>` : ''}
+      <div class="grid">${tiles}</div>
+      <div class="card"><div class="row">
+        <div><b>${S.pendientes ? `${S.pendientes} registro(s) por enviar` : 'Todo enviado ✓'}</b><br><small class="muted">Última sincronización: ${S.ultimaSync ? new Date(S.ultimaSync).toLocaleString('es-SV',{dateStyle:'short',timeStyle:'short'}) : 'nunca'}</small></div>
+        <button class="btn verde chico" style="flex:0" id="sy">Sincronizar</button></div></div>
+    </main>
+    <div class="foot"><button class="btn sec" id="salir">Salir</button></div>`);
+    const zs = $('#zona'); if (zs) zs.onchange = async () => { await DB.set('zonaDia', {fecha:hoyTxt(), zonaId:zs.value}); toast('Zona cambiada'); render(); };
+    $('#sy').onclick = () => sincronizar(true);
+    $('#salir').onclick = salir;
+  },
+
+  /* Registrar pesada */
+  async registrar(cortadorId=null) {
+    const zonas = (S.cat?.zonas || []).filter(z => z.activa);
+    const zd = await zonaDelDia();
+    const cortadores = (S.cat?.cortadores || []).filter(c => c.activo);
+    const c = cortadores.find(x => x.id === cortadorId);
+    const max = Number(S.cat?.config?.libras_max || 300);
+    if (!c) {
+      V(`${cabecera('Registrar pesada', 'Zona: ' + (zd?.nombre || '—'))}
+      <main>
+        <input class="i" id="q" placeholder="🔎 Buscar cortador por nombre o código" autocomplete="off">
+        <div class="card" style="padding:4px 14px"><div class="lista" id="res"></div></div>
+        ${!cortadores.length ? '<div class="aviso amb">No hay cortadores cargados en este teléfono. Sincroniza con señal o pide al administrador que los registre.</div>' : ''}
+      </main>`);
+      const pintar = () => {
+        const q = norm($('#q').value);
+        const hoy = S._hoyPorCortador || {};
+        const lista = cortadores.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q)).slice(0, 60);
+        $('#res').innerHTML = lista.length ? lista.map(x => `<div class="item tap" data-id="${x.id}">
+          <div class="t"><b>${esc(x.nombre)}</b><small>${esc(x.id)}</small></div>
+          ${hoy[x.id] ? `<span class="tag ok">${lb(hoy[x.id])} hoy</span>` : ''}</div>`).join('')
+          : '<p class="muted center">Sin resultados</p>';
+        $('#res').querySelectorAll('.item').forEach(el => el.onclick = () => { S.pila[S.pila.length-1] = ['registrar',[el.dataset.id]]; render(); });
+      };
+      S._hoyPorCortador = porCortador((await DB.allRegs()).filter(r => r.fecha === hoyTxt()));
+      $('#q').oninput = pintar; pintar(); $('#q').focus();
+      return;
+    }
+    const hoyC = (S._hoyPorCortador || {})[c.id] || 0;
+    V(`${cabecera('Registrar pesada')}
+    <main>
+      <div class="sel-cortador"><b>${esc(c.nombre)}</b><button class="btn sec chico" style="flex:0" id="camb">Cambiar</button></div>
+      ${hoyC ? `<div class="aviso verde">Hoy lleva <b>${lb(hoyC)}</b> registradas en este teléfono.</div>` : ''}
+      <div class="card">
+        <label class="f" style="margin-top:0">Libras</label>
+        <input class="i libras" id="lb" type="number" inputmode="decimal" step="0.1" min="0" placeholder="0">
+        <label class="f">Zona</label>
+        <select class="i" id="zona">${zonas.map(z => `<option value="${z.id}" ${zd?.id===z.id?'selected':''}>${esc(z.nombre)}</option>`).join('')}</select>
+        <div style="height:16px"></div>
+        <button class="btn verde big" id="g">Guardar pesada</button>
+      </div>
+    </main>`);
+    $('#camb').onclick = () => { S.pila[S.pila.length-1] = ['registrar',[]]; render(); };
+    $('#lb').focus();
+    $('#lb').onkeydown = e => { if (e.key === 'Enter') $('#g').click(); };
+    $('#g').onclick = async () => {
+      const libras = Math.round(parseFloat(String($('#lb').value).replace(',','.')) * 10) / 10;
+      if (!(libras > 0)) return toast('Escribe las libras', 'err');
+      if (libras > max) return toast(`Máximo ${max} lb por pesada. Revisa el dato.`, 'err');
+      if (libras > max * 0.6 && !await confirmar('¿Peso correcto?', `${lb(libras)} para ${c.nombre} es un peso alto.`, 'Sí, es correcto', 'verde')) return;
+      const z = zonas.find(x => x.id === $('#zona').value);
+      const ahora = new Date();
+      const r = {id:uuid(), tipo:'PESADA', fecha:hoyTxt(ahora), hora:horaTxt(ahora), cortadorId:c.id, cortadorNombre:c.nombre,
+        zonaId:z.id, zonaNombre:z.nombre, libras, anulaA:'', motivo:'', usuarioId:S.session.user.id, usuarioLogin:S.session.user.usuario,
+        usuarioNombre:S.session.user.nombre, dispositivo:S.device.nombre + ' · ' + S.device.id.slice(0,8), creado:ahora.toISOString(), estado:'pendiente'};
+      await DB.putReg(r);
+      toast(`✓ ${lb(libras)} · ${c.nombre}`, 'ok');
+      S.pila[S.pila.length-1] = ['registrar',[]]; render();
+      contar(); sincronizar();
+    };
+  },
+
+  /* Pesadas de hoy en este teléfono */
+  async hoy(fecha=hoyTxt()) {
+    const regs = (await DB.allRegs()).filter(r => r.fecha === fecha).sort((a,b) => a.creado < b.creado ? 1 : -1);
+    const anuladas = new Set(regs.filter(r => r.tipo === 'ANULACION').map(r => r.anulaA));
+    const pesadas = regs.filter(r => r.tipo === 'PESADA');
+    const tot = totalesLocales(regs);
+    const zonasTot = {};
+    pesadas.filter(r => !anuladas.has(r.id)).forEach(r => zonasTot[r.zonaNombre] = (zonasTot[r.zonaNombre]||0) + r.libras);
+    const pc = porCortador(regs); const nombres = {}; pesadas.forEach(r => nombres[r.cortadorId] = r.cortadorNombre);
+    const tag = r => r.estado === 'enviado' ? '<span class="tag ok">✓ enviado</span>' : r.estado === 'rechazado' ? '<span class="tag err">⚠ problema</span>' : '<span class="tag pend">⏳ por enviar</span>';
+    V(`${cabecera('Pesadas de hoy', fechaLarga(fecha) + ' · este teléfono')}
+    <main>
+      <div class="kpis"><div class="kpi"><b>${lb(tot.libras).replace(' lb','')}</b><small>libras</small></div>
+        <div class="kpi"><b>${tot.entregas}</b><small>entregas</small></div><div class="kpi"><b>${tot.cortadores}</b><small>cortadores</small></div></div>
+      ${Object.keys(zonasTot).length > 1 ? `<div class="card"><h2>Por zona</h2>${Object.entries(zonasTot).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>` : ''}
+      <div class="chips"><button class="chip act" id="tabE">Entregas</button><button class="chip" id="tabC">Por cortador</button></div>
+      <div class="card" style="padding:4px 14px" id="listaE">
+        ${pesadas.length ? pesadas.map(r => `<div class="item ${anuladas.has(r.id)?'anulado':''}">
+          <div class="t"><b>${esc(r.cortadorNombre)}</b><small>${r.hora} · ${esc(r.zonaNombre)} · ${esc(r.usuarioNombre.split(' ')[0])}</small><br>${anuladas.has(r.id) ? '<span class="tag gris">anulada</span>' : tag(r)}</div>
+          <span class="n">${lb(r.libras)}</span>
+          ${!anuladas.has(r.id) && puede('registrar') ? `<button class="btn sec chico" style="flex:0" data-anular="${r.id}">✕</button>` : ''}
+        </div>`).join('') : '<p class="muted center">Todavía no hay pesadas hoy.</p>'}
+      </div>
+      <div class="card hidden" style="padding:4px 14px" id="listaC">
+        ${Object.entries(pc).sort((a,b)=>b[1]-a[1]).map(([id,v]) => `<div class="item"><div class="t"><b>${esc(nombres[id])}</b><small>${id}</small></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted center">Sin datos</p>'}
+      </div>
+    </main>`);
+    $('#tabE').onclick = () => { $('#tabE').classList.add('act'); $('#tabC').classList.remove('act'); $('#listaE').classList.remove('hidden'); $('#listaC').classList.add('hidden'); };
+    $('#tabC').onclick = () => { $('#tabC').classList.add('act'); $('#tabE').classList.remove('act'); $('#listaC').classList.remove('hidden'); $('#listaE').classList.add('hidden'); };
+    document.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anular(regs.find(r => r.id === b.dataset.anular)));
+  },
+
+  /* Pendientes y problemas */
+  async pendientes() {
+    const regs = (await DB.allRegs()).filter(r => r.estado !== 'enviado').sort((a,b) => a.creado < b.creado ? -1 : 1);
+    const rech = regs.filter(r => r.estado === 'rechazado'), pend = regs.filter(r => r.estado === 'pendiente');
+    const desc = r => r.tipo === 'ANULACION' ? `Anulación · ${esc(r.motivo)}` : `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
+    V(`${cabecera('Pendientes')}
+    <main>
+      ${rech.length ? `<div class="card"><h2>Con problema (${rech.length})</h2>
+        <p class="muted" style="margin-top:0">El sistema no los aceptó. Corrige el motivo (por ejemplo, que el administrador registre al cortador) y vuelve a intentar.</p>
+        ${rech.map(r => `<div class="item"><div class="t"><b>${desc(r)}</b><small>${r.fecha} ${r.hora}</small><br><span class="tag err">${esc(r.motivoRechazo)}</span></div>
+          <div style="display:flex;flex-direction:column;gap:6px;flex:0"><button class="btn verde chico" data-re="${r.id}">Reintentar</button><button class="btn sec chico" data-des="${r.id}">Descartar</button></div></div>`).join('')}
+      </div>` : ''}
+      <div class="card"><h2>Por enviar (${pend.length})</h2>
+        ${pend.length ? pend.map(r => `<div class="item"><div class="t"><b>${desc(r)}</b><small>${r.fecha} ${r.hora} · ${esc(r.usuarioNombre)}</small></div><span class="tag pend">⏳</span></div>`).join('') : '<p class="muted">Nada pendiente ✓</p>'}
+        <div style="height:10px"></div><button class="btn verde" id="sy">Sincronizar ahora</button>
+      </div>
+    </main>`);
+    $('#sy').onclick = () => sincronizar(true);
+    document.querySelectorAll('[data-re]').forEach(b => b.onclick = async () => {
+      const r = rech.find(x => x.id === b.dataset.re); await DB.putReg({...r, estado:'pendiente', motivoRechazo:''}); await contar(); sincronizar(true);
+    });
+    document.querySelectorAll('[data-des]').forEach(b => b.onclick = async () => {
+      if (!await confirmar('Descartar registro', 'Este registro nunca llegó a la hoja. Si lo descartas, se elimina del teléfono.', 'Descartar')) return;
+      await DB.delReg(b.dataset.des); await contar(); render();
+    });
+  },
+
+  /* Reportes */
+  async reportes() {
+    V(`${cabecera('Reportes', fechaLarga(hoyTxt()))}<main><p class="muted center">Cargando…</p></main>`);
+    let r;
+    try { r = await apiSesion({action:'resumen', fecha:hoyTxt()}); if (!r.ok) throw new Error(r.error); S.online = true; }
+    catch(e) {
+      S.online = false;
+      const t = totalesLocales((await DB.allRegs()).filter(x => x.fecha === hoyTxt()));
+      V(`${cabecera('Reportes')}<main><div class="aviso amb">Los reportes de toda la finca necesitan señal. Mientras tanto, esto es lo registrado en <b>este teléfono</b> hoy:</div>
+        <div class="kpis"><div class="kpi"><b>${lb(t.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${t.entregas}</b><small>entregas</small></div><div class="kpi"><b>${t.cortadores}</b><small>cortadores</small></div></div></main>`);
+      return;
+    }
+    const filas = o => Object.entries(o).sort((a,b)=>b[1]-a[1]);
+    const maxZ = Math.max(1, ...Object.values(r.hoy.porZona));
+    V(`${cabecera('Reportes', 'Toda la finca · ' + fechaLarga(r.fecha))}
+    <main>
+      <div class="card"><h2>Hoy</h2>
+        <div class="kpis"><div class="kpi"><b>${lb(r.hoy.libras).replace(' lb','')}</b><small>libras</small></div>
+        <div class="kpi"><b>${r.hoy.cortadores}</b><small>cortadores</small></div><div class="kpi"><b>${usd(r.hoy.monto)}</b><small>a pagar</small></div></div></div>
+      <div class="card"><h2>Por zona (hoy)</h2>${filas(r.hoy.porZona).map(([z,v]) => `<div style="margin:10px 0"><div class="row"><b>${esc(z)}</b><span style="flex:0;white-space:nowrap">${lb(v)}</span></div><div class="bar"><i style="width:${v/maxZ*100}%"></i></div></div>`).join('') || '<p class="muted">Sin pesadas hoy</p>'}</div>
+      <div class="card"><h2>Cortadores con más libras hoy</h2>${r.hoy.top.map((t,i) => `<div class="item"><div class="t"><b>${i+1}. ${esc(t.nombre)}</b></div><span class="n">${lb(t.libras)}</span></div>`).join('') || '<p class="muted">Sin datos</p>'}</div>
+      <div class="card"><h2>Por pesador (hoy)</h2>${filas(r.hoy.porPesador).map(([p,v]) => `<div class="item"><div class="t"><b>${esc(p)}</b></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted">Sin datos</p>'}</div>
+      <div class="card"><h2>Acumulado del periodo</h2><p class="muted" style="margin-top:0">Desde ${r.periodo ? fechaLarga(r.periodo.inicio) : '—'}</p>
+        <div class="kpis" style="grid-template-columns:1fr 1fr"><div class="kpi"><b>${lb(r.acumulado.libras)}</b><small>libras</small></div><div class="kpi"><b>${usd(r.acumulado.monto)}</b><small>a pagar</small></div></div>
+        ${filas(r.acumulado.porZona).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>
+      <p class="muted center">Solo cuenta lo que ya llegó a la hoja. Lo pendiente en los teléfonos se suma al sincronizar.</p>
+    </main>`);
+  },
+
+  /* Cortadores */
+  async cortadores() {
+    await listaAdmin('cortadores', 'Cortadores', 'Nuevo cortador', items => items.sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(c =>
+      `<div class="item tap ${c.activo?'':'anulado'}" data-id="${c.id}"><div class="t"><b>${esc(c.nombre)}</b><small>${c.id} · ${esc(nombreZona(c.zonaId))}${c.telefono ? ' · ' + esc(c.telefono) : ''}</small></div>${c.activo?'':'<span class="tag gris">inactivo</span>'}</div>`), formCortador, true);
+  },
+  async zonas() {
+    await listaAdmin('zonas', 'Zonas', 'Nueva zona', items => items.map(z =>
+      `<div class="item tap" data-id="${z.id}"><div class="t"><b>${esc(z.nombre)}</b><small>${z.id}${z.encargado ? ' · ' + esc(z.encargado) : ''}</small></div>
+      ${z.principal ? '<span class="tag ok">principal</span>' : ''}${z.activa ? '' : '<span class="tag gris">inactiva</span>'}</div>`), formZona);
+  },
+  async usuarios() {
+    await listaAdmin('usuarios', 'Usuarios', 'Nuevo usuario', items => items.map(u =>
+      `<div class="item tap" data-id="${u.id}"><div class="t"><b>${esc(u.nombre)}</b><small>${esc(u.usuario)} · ${u.permisos.length === 8 ? 'Acceso total' : u.permisos.map(p=>PERM_NOMBRES[p]).join(', ') || 'Sin permisos'}</small></div>
+      ${u.activo ? '' : '<span class="tag gris">inactivo</span>'}${u.recibeReportes ? '<span class="tag ok">📨</span>' : ''}</div>`), formUsuario);
+  },
+
+  /* Configuración */
+  async config() {
+    V(`${cabecera('Configuración')}<main><p class="muted center">Cargando…</p></main>`);
+    let cfg, tar;
+    try {
+      const [a, b] = [await apiSesion({action:'listar', tipo:'config'}), await apiSesion({action:'listar', tipo:'tarifas'})];
+      if (!a.ok) throw new Error(a.error); cfg = a.config; tar = b.items || [];
+    } catch(e) { V(`${cabecera('Configuración')}<main><div class="aviso amb">Esta sección necesita señal.</div></main>`); return; }
+    const actual = [...tar].sort((a,b)=>a.desde<b.desde?-1:1).filter(t => t.desde <= hoyTxt()).pop();
+    V(`${cabecera('Configuración')}
+    <main>
+      <div class="card"><h2>Tarifa por libra</h2>
+        <div class="row"><div><b style="font-size:28px">${usd(actual?.tarifa || 0)}</b><br><small class="muted">vigente desde ${actual ? actual.desde : '—'}</small></div>
+        <button class="btn verde chico" style="flex:0" id="nt">Cambiar tarifa</button></div>
+        <details style="margin-top:10px"><summary class="muted">Historial</summary>${[...tar].reverse().map(t => `<div class="item"><div class="t"><b>${usd(t.tarifa)}</b><small>desde ${t.desde} · ${esc(t.por||'')}</small></div></div>`).join('')}</details>
+      </div>
+      <div class="card"><h2>General</h2>
+        <label class="f">Nombre de la finca</label><input class="i" id="finca" value="${esc(cfg.finca_nombre||'')}">
+        <label class="f">Temporada</label><input class="i" id="temp" value="${esc(cfg.temporada||'')}">
+        <label class="f">Hora del reporte diario</label><input class="i" id="hora" type="time" value="${esc(cfg.hora_reporte||'16:00')}">
+        <label class="f">Máximo de libras por pesada (evita errores de dedo)</label><input class="i" id="max" type="number" inputmode="numeric" value="${esc(cfg.libras_max||'300')}">
+        <div style="height:14px"></div><button class="btn" id="gc">Guardar cambios</button>
+      </div>
+    </main>`);
+    $('#gc').onclick = async () => {
+      const datos = {finca_nombre:$('#finca').value.trim(), temporada:$('#temp').value.trim(), hora_reporte:$('#hora').value, libras_max:$('#max').value};
+      try { const r = await apiSesion({action:'guardarConfig', datos}); if (!r.ok) throw new Error(r.error); toast('Guardado ✓','ok'); sincronizar(); }
+      catch(e) { toast(e.message || 'Sin conexión', 'err'); }
+    };
+    $('#nt').onclick = () => {
+      const m = modal(`<h3>Nueva tarifa</h3><p class="muted">Las pesadas desde la fecha indicada se pagan con la nueva tarifa. Las anteriores no cambian.</p>
+        <label class="f">Tarifa por libra (US$)</label><input class="i" id="tv" type="number" step="0.01" inputmode="decimal" placeholder="0.10">
+        <label class="f">Vigente desde</label><input class="i" id="td" type="date" value="${hoyTxt()}">
+        <div class="row" style="margin-top:16px"><button class="btn sec" id="c">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
+      m.querySelector('#c').onclick = () => m.remove();
+      m.querySelector('#o').onclick = async () => {
+        try { const r = await apiSesion({action:'nuevaTarifa', datos:{tarifa:m.querySelector('#tv').value, desde:m.querySelector('#td').value}});
+          if (!r.ok) throw new Error(r.error); m.remove(); toast('Tarifa actualizada ✓','ok'); sincronizar(); render(); }
+        catch(e) { toast(e.message || 'Sin conexión', 'err'); }
+      };
+    };
+  },
+};
+
+/* ---------------- Formularios de administración ---------------- */
+async function listaAdmin(tipo, titulo, txtNuevo, filas, form, buscar=false) {
+  V(`${cabecera(titulo)}<main><p class="muted center">Cargando…</p></main>`);
+  let r;
+  try { r = await apiSesion({action:'listar', tipo}); if (!r.ok) throw new Error(r.error); S.online = true; }
+  catch(e) { V(`${cabecera(titulo)}<main><div class="aviso amb">Esta sección necesita señal para ver y guardar cambios.</div></main>`); return; }
+  const items = r.items;
+  V(`${cabecera(titulo, items.length + ' en total')}
+  <main>
+    <button class="btn verde" id="nuevo">＋ ${esc(txtNuevo)}</button>
+    ${buscar ? '<input class="i" id="q" placeholder="🔎 Buscar">' : ''}
+    <div class="card" style="padding:4px 14px"><div class="lista" id="lst"></div></div>
+  </main>`);
+  const pintar = () => {
+    const q = buscar ? norm($('#q').value) : '';
+    const vis = items.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q));
+    $('#lst').innerHTML = filas(vis).join('') || '<p class="muted center">Nada todavía</p>';
+    $('#lst').querySelectorAll('[data-id]').forEach(el => el.onclick = () => form(items.find(x => x.id === el.dataset.id), r));
+  };
+  if (buscar) $('#q').oninput = pintar;
+  pintar();
+  $('#nuevo').onclick = () => form(null, r);
+}
+
+async function guardarAdmin(action, datos, m) {
+  try {
+    const r = await apiSesion({action, datos}); if (!r.ok) throw new Error(r.error);
+    m.remove(); toast('Guardado ✓', 'ok'); await sincronizar(); render();
+  } catch(e) { toast(e.message || 'Sin conexión', 'err'); }
+}
+
+function formCortador(c) {
+  const zonas = S.cat?.zonas || [];
+  const m = modal(`<h3>${c ? 'Editar cortador' : 'Nuevo cortador'}</h3>${c ? `<p class="muted">${c.id}</p>` : ''}
+    <label class="f">Nombre completo</label><input class="i" id="n" value="${esc(c?.nombre||'')}">
+    <label class="f">Teléfono (opcional)</label><input class="i" id="t" inputmode="tel" value="${esc(c?.telefono||'')}">
+    <label class="f">Zona habitual</label><select class="i" id="z"><option value="">—</option>${zonas.map(z => `<option value="${z.id}" ${c?.zonaId===z.id?'selected':''}>${esc(z.nombre)}</option>`).join('')}</select>
+    <label class="f">Notas (opcional)</label><input class="i" id="no" value="${esc(c?.notas||'')}">
+    ${c ? `<label class="check"><input type="checkbox" id="a" ${c.activo?'checked':''}> Activo (aparece en la lista de pesaje)</label>` : ''}
+    <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
+  m.querySelector('#x').onclick = () => m.remove();
+  m.querySelector('#o').onclick = () => guardarAdmin('guardarCortador', {id:c?.id, nombre:m.querySelector('#n').value, telefono:m.querySelector('#t').value,
+    zonaId:m.querySelector('#z').value, notas:m.querySelector('#no').value, activo:c ? m.querySelector('#a').checked : true}, m);
+}
+
+function formZona(z) {
+  const m = modal(`<h3>${z ? 'Editar zona' : 'Nueva zona'}</h3>
+    <label class="f">Nombre</label><input class="i" id="n" value="${esc(z?.nombre||'')}">
+    <label class="f">Encargado (opcional)</label><input class="i" id="e" value="${esc(z?.encargado||'')}">
+    <label class="check"><input type="checkbox" id="a" ${!z || z.activa ? 'checked' : ''}> Activa</label>
+    <label class="check"><input type="checkbox" id="p" ${z?.principal ? 'checked' : ''}> Zona principal (se propone por defecto)</label>
+    <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
+  m.querySelector('#x').onclick = () => m.remove();
+  m.querySelector('#o').onclick = () => guardarAdmin('guardarZona', {id:z?.id, nombre:m.querySelector('#n').value, encargado:m.querySelector('#e').value,
+    activa:m.querySelector('#a').checked, principal:m.querySelector('#p').checked}, m);
+}
+
+function formUsuario(u, r) {
+  const perms = r.permisosDisponibles || PERM_NOMBRES;
+  const m = modal(`<h3>${u ? 'Editar usuario' : 'Nuevo usuario'}</h3>
+    <label class="f">Nombre completo</label><input class="i" id="n" value="${esc(u?.nombre||'')}">
+    <label class="f">Usuario para entrar</label><input class="i" id="us" autocapitalize="none" value="${esc(u?.usuario||'')}" placeholder="ej. pesador1">
+    <label class="f">${u ? 'Nueva clave (dejar vacío para no cambiar)' : 'Clave (4 a 8 números)'}</label><input class="i" id="pin" type="password" inputmode="numeric">
+    <label class="f">¿A qué partes puede entrar?</label>
+    <div class="chips" style="margin-bottom:6px"><button class="chip" id="todo">Todo</button><button class="chip" id="soloP">Solo pesador</button></div>
+    ${Object.entries(perms).map(([k,v]) => `<label class="check"><input type="checkbox" class="perm" value="${k}" ${u?.permisos?.includes(k) || (!u && k==='registrar') ? 'checked' : ''}> ${esc(v)}</label>`).join('')}
+    <label class="f">Reportes automáticos</label>
+    <label class="check"><input type="checkbox" id="rr" ${u?.recibeReportes ? 'checked' : ''}> Recibe el reporte diario y el de cierre</label>
+    <label class="f">Correo (opcional)</label><input class="i" id="co" type="email" value="${esc(u?.correo||'')}">
+    <label class="f">Telegram chat ID (opcional, se configura en la Fase 3)</label><input class="i" id="tg" value="${esc(u?.telegram||'')}">
+    ${u ? `<label class="check"><input type="checkbox" id="a" ${u.activo?'checked':''}> Usuario activo</label>` : ''}
+    <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
+  const checks = () => [...m.querySelectorAll('.perm')];
+  m.querySelector('#todo').onclick = () => checks().forEach(c => c.checked = true);
+  m.querySelector('#soloP').onclick = () => checks().forEach(c => c.checked = c.value === 'registrar');
+  m.querySelector('#x').onclick = () => m.remove();
+  m.querySelector('#o').onclick = () => guardarAdmin('guardarUsuario', {id:u?.id, nombre:m.querySelector('#n').value, usuario:m.querySelector('#us').value,
+    pin:m.querySelector('#pin').value.trim(), permisos:checks().filter(c=>c.checked).map(c=>c.value), recibeReportes:m.querySelector('#rr').checked,
+    correo:m.querySelector('#co').value, telegram:m.querySelector('#tg').value, activo:u ? m.querySelector('#a').checked : true}, m);
+}
+
+/* ---------------- Acciones ---------------- */
+async function entrar(usuario, pin) {
+  const cuentas = (await DB.get('cuentas')) || {};
+  let res = null, sinRed = false;
+  try { res = await api({action:'login', usuario, pin, dispositivo:S.device?.nombre}); }
+  catch(e) { sinRed = true; }
+  if (res && res.ok) {
+    const sal = uuid();
+    cuentas[usuario] = {user:res.user, token:res.token, expira:res.expira, sal, hash:await hashLocal(pin, sal)};
+    await DB.set('cuentas', cuentas);
+    S.session = {user:res.user, token:res.token}; await DB.set('session', S.session);
+    S.online = true;
+    try { const b = await api({action:'bootstrap', token:res.token}); if (b.ok) await guardarCatalogos(b); } catch(e) {}
+    reemplazar('inicio'); sincronizar(); return;
+  }
+  if (res && !res.ok) throw new Error(res.error || 'No se pudo entrar');
+  // Sin señal: validar contra la clave guardada en el teléfono
+  const c = cuentas[usuario];
+  if (!c) throw new Error('Sin señal. Este usuario nunca ha entrado en este teléfono.');
+  if (await hashLocal(pin, c.sal) !== c.hash) throw new Error('Clave incorrecta.');
+  S.session = {user:c.user, token:c.token}; await DB.set('session', S.session);
+  S.online = false; toast('Entraste sin señal. Se enviará todo al recuperar conexión.');
+  reemplazar('inicio');
+}
+
+async function salir() {
+  await contar();
+  const msg = S.pendientes ? `Hay ${S.pendientes} registro(s) sin enviar. No se pierden: se enviarán cuando alguien sincronice con señal.` : 'Se cerrará tu sesión en este teléfono.';
+  if (!await confirmar('Salir', msg, 'Salir', 'sec')) return;
+  S.session = null; await DB.del('session'); reemplazar('login');
+}
+
+async function anular(r) {
+  const m = modal(`<h3>Anular pesada</h3><p class="muted">${esc(r.cortadorNombre)} · ${lb(r.libras)} · ${r.hora}</p>
+    <p class="muted">No se borra: queda registrada como anulada, con el motivo.</p>
+    <label class="f">Motivo</label>
+    <div class="chips" id="mot">${['Peso mal escrito','Cortador equivocado','Pesada duplicada'].map(t => `<button class="chip">${t}</button>`).join('')}</div>
+    <input class="i" id="otro" placeholder="u otro motivo…" style="margin-top:10px">
+    <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn rojo" id="o">Anular</button></div>`);
+  let motivo = '';
+  m.querySelectorAll('#mot .chip').forEach(c => c.onclick = () => { m.querySelectorAll('#mot .chip').forEach(x=>x.classList.remove('act')); c.classList.add('act'); motivo = c.textContent; m.querySelector('#otro').value=''; });
+  m.querySelector('#x').onclick = () => m.remove();
+  m.querySelector('#o').onclick = async () => {
+    motivo = m.querySelector('#otro').value.trim() || motivo;
+    if (!motivo) return toast('Indica el motivo', 'err');
+    const ahora = new Date();
+    await DB.putReg({id:uuid(), tipo:'ANULACION', fecha:r.fecha, hora:horaTxt(ahora), cortadorId:r.cortadorId, cortadorNombre:r.cortadorNombre,
+      zonaId:r.zonaId, zonaNombre:r.zonaNombre, libras:r.libras, anulaA:r.id, motivo, usuarioId:S.session.user.id, usuarioLogin:S.session.user.usuario,
+      usuarioNombre:S.session.user.nombre, dispositivo:S.device.nombre + ' · ' + S.device.id.slice(0,8), creado:ahora.toISOString(), estado:'pendiente'});
+    m.remove(); toast('Pesada anulada', 'ok'); render(); contar(); sincronizar();
+  };
+}
+
+/* ---------------- Cálculos locales ---------------- */
+function totalesLocales(regs) {
+  const anul = new Set(regs.filter(r => r.tipo === 'ANULACION').map(r => r.anulaA));
+  const p = regs.filter(r => r.tipo === 'PESADA' && !anul.has(r.id));
+  return {libras:p.reduce((s,r)=>s+r.libras,0), entregas:p.length, cortadores:new Set(p.map(r=>r.cortadorId)).size};
+}
+function porCortador(regs) {
+  const anul = new Set(regs.filter(r => r.tipo === 'ANULACION').map(r => r.anulaA));
+  const o = {}; regs.filter(r => r.tipo === 'PESADA' && !anul.has(r.id)).forEach(r => o[r.cortadorId] = (o[r.cortadorId]||0) + r.libras); return o;
+}
+async function zonaDelDia() {
+  const zonas = (S.cat?.zonas || []).filter(z => z.activa);
+  const zd = await DB.get('zonaDia');
+  return (zd?.fecha === hoyTxt() && zonas.find(z => z.id === zd.zonaId)) || zonas.find(z => z.principal) || zonas[0] || null;
+}
+const nombreZona = id => (S.cat?.zonas || []).find(z => z.id === id)?.nombre || '—';
+
+function iniciarDemoBar() {
+  $('#demoBar').classList.toggle('hidden', !S.demo);
+  $('#simOffline').onchange = () => { S.online = !$('#simOffline').checked; pintarEstado();
+    if ($('#simOffline').checked) toast('Simulando sin señal: registra pesadas y luego quita esta opción.'); else sincronizar(true); };
+}
+
+/* ---------------- Arranque ---------------- */
+(async function iniciar() {
+  await DB.init();
+  S.apiUrl = (await DB.get('apiUrl')) || API_POR_DEFECTO; S.demo = !!(await DB.get('demo')); S.device = await DB.get('device');
+  S.session = await DB.get('session'); S.cat = await DB.get('catalogos'); S.ultimaSync = await DB.get('ultimaSync');
+  if (S.demo) iniciarDemoBar();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  window.addEventListener('online', () => { S.online = true; pintarEstado(); sincronizar(); });
+  window.addEventListener('offline', () => { S.online = false; pintarEstado(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizar(); });
+  setInterval(() => { if (S.session) sincronizar(); }, 60000);
+  if (!S.device) reemplazar('conectar');
+  else if (!S.session) reemplazar('login');
+  else { reemplazar('inicio'); sincronizar(); }
+})();
+</script>
+</body>
+</html>
