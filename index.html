@@ -107,7 +107,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -328,6 +328,13 @@ const Demo = (() => {
         if (!tiene('config')) return sinPermiso;
         const t = Number(req.datos.tarifa); if (!(t>0 && t<10)) return {ok:false,error:'Tarifa inválida.'};
         d.tarifas.push({desde:req.datos.desde,tarifa:t,por:user.nombre}); guardar(d); return {ok:true,tarifa:tarifaDe(d,hoyTxt())};
+      }
+      case 'despacho': {
+        const f = req.datos.fecha; const an = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA));
+        const n = d.registros.filter(r=>r.tipo!=='ANULACION' && !an.has(r.id) && r.fecha===f);
+        const total = Math.round(n.reduce((a,r)=>a+r.libras,0)*10)/10;
+        if (req.datos.soloCalcular) return {ok:true,total,entregas:n.length,previos:0};
+        return {ok:true,texto:'(Demostración) Total pesado: '+total+' lb · '+req.datos.transportes.length+' transporte(s)',enviado:'No (modo demostración)'};
       }
       case 'logout': delete d.sesiones[req.token]; guardar(d); return {ok:true};
     }
@@ -694,10 +701,12 @@ const Vistas = {
       <div class="card hidden" style="padding:4px 14px" id="listaC">
         ${Object.entries(pc).sort((a,b)=>b[1]-a[1]).map(([id,v]) => `<div class="item"><div class="t"><b>${esc(nombres[id])}</b><small>${id}</small></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted center">Sin datos</p>'}
       </div>
+      ${puede('registrar') ? '<button class="btn verde big" id="rep">📤 Enviar reporte del día</button>' : ''}
     </main>`);
     $('#tabE').onclick = () => { $('#tabE').classList.add('act'); $('#tabC').classList.remove('act'); $('#listaE').classList.remove('hidden'); $('#listaC').classList.add('hidden'); };
     $('#tabC').onclick = () => { $('#tabC').classList.add('act'); $('#tabE').classList.remove('act'); $('#listaC').classList.remove('hidden'); $('#listaE').classList.add('hidden'); };
     document.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anular(regs.find(r => r.id === b.dataset.anular)));
+    const rb = $('#rep'); if (rb) rb.onclick = () => despacho(fecha);
   },
 
   /* Pendientes y problemas */
@@ -852,13 +861,16 @@ function formCortador(c) {
   const m = modal(`<h3>${c ? 'Editar cortador' : 'Nuevo cortador'}</h3>${c ? `<p class="muted">${c.id}</p>` : ''}
     <label class="f">Nombre completo</label><input class="i" id="n" value="${esc(c?.nombre||'')}">
     <label class="f">Teléfono (opcional)</label><input class="i" id="t" inputmode="tel" value="${esc(c?.telefono||'')}">
+    <label class="f">DUI (opcional)</label><input class="i" id="du" inputmode="numeric" placeholder="00000000-0" value="${esc(c?.dui||'')}">
     <label class="f">Zona habitual</label><select class="i" id="z"><option value="">—</option>${zonas.map(z => `<option value="${z.id}" ${c?.zonaId===z.id?'selected':''}>${esc(z.nombre)}</option>`).join('')}</select>
     <label class="f">Notas (opcional)</label><input class="i" id="no" value="${esc(c?.notas||'')}">
     ${c ? `<label class="check"><input type="checkbox" id="a" ${c.activo?'checked':''}> Activo (aparece en la lista de pesaje)</label>` : ''}
     <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
   m.querySelector('#x').onclick = () => m.remove();
-  m.querySelector('#o').onclick = () => guardarAdmin('guardarCortador', {id:c?.id, nombre:m.querySelector('#n').value, telefono:m.querySelector('#t').value,
-    zonaId:m.querySelector('#z').value, notas:m.querySelector('#no').value, activo:c ? m.querySelector('#a').checked : true}, m);
+  m.querySelector('#o').onclick = () => { const du = m.querySelector('#du').value.trim();
+    if (du && !/^\d{8}-?\d$/.test(du)) return toast('DUI inválido. Formato: 00000000-0', 'err');
+    guardarAdmin('guardarCortador', {id:c?.id, nombre:m.querySelector('#n').value, telefono:m.querySelector('#t').value, dui:du.replace(/^(\d{8})(\d)$/,'$1-$2'),
+    zonaId:m.querySelector('#z').value, notas:m.querySelector('#no').value, activo:c ? m.querySelector('#a').checked : true}, m); };
 }
 
 function formZona(z) {
@@ -948,6 +960,61 @@ async function anular(r) {
       usuarioNombre:S.session.user.nombre, dispositivo:S.device.nombre + ' · ' + S.device.id.slice(0,8), creado:ahora.toISOString(), estado:'pendiente'});
     m.remove(); toast('Pesada anulada', 'ok'); render(); contar(); sincronizar();
   };
+}
+
+/* ---------------- Reporte del día (tara y transportes) ---------------- */
+async function despacho(fecha) {
+  await contar();
+  if (S.pendientes) { await sincronizar(true); if (S.pendientes) return toast('Primero hay que enviar las pesadas pendientes (necesita señal).', 'err'); }
+  let p;
+  try { p = await apiSesion({action:'despacho', datos:{fecha, soloCalcular:true}}); if (!p.ok) throw new Error(p.error); }
+  catch(e) { return toast(e.message || 'El reporte necesita señal', 'err'); }
+  const tr = [{libras:'', placa:'', licencia:''}]; let tipo = '%';
+  const m = modal(`<h3>Reporte del día</h3><p class="muted">${fechaLarga(fecha)} · toda la finca · ${p.entregas} entregas</p>
+    ${p.previos ? '<div class="aviso amb">Ya se envió un reporte hoy. Si envías otro, quedarán los dos.</div>' : ''}
+    <div class="kpis" style="grid-template-columns:1fr 1fr"><div class="kpi"><b>${lb(p.total)}</b><small>total pesado</small></div><div class="kpi"><b id="tt">—</b><small>total con tara</small></div></div>
+    <label class="f">Tara</label>
+    <div style="display:flex;gap:10px;align-items:center"><div class="chips" style="flex:0 0 auto"><button class="chip act" data-t="%">%</button><button class="chip" data-t="lb">lb</button></div>
+    <input class="i" id="tv" type="number" inputmode="decimal" step="0.1" min="0" value="0"></div>
+    <label class="f">Transportes</label><div id="trs"></div>
+    <button class="btn sec chico" id="add">＋ Agregar transporte</button>
+    <p id="dif" class="aviso cafe" style="margin-top:12px"></p>
+    <div class="row"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Enviar reporte</button></div>`);
+  const q = s => m.querySelector(s);
+  const calc = () => {
+    const v = parseFloat(q('#tv').value) || 0;
+    const t = Math.round((p.total + (tipo === '%' ? p.total * v / 100 : v)) * 10) / 10;
+    const d = Math.round((t - tr.reduce((a, x) => a + (parseFloat(x.libras) || 0), 0)) * 10) / 10;
+    q('#tt').textContent = lb(t);
+    q('#dif').textContent = Math.abs(d) <= 1 ? '✓ Los transportes cuadran con el total' : d > 0 ? 'Falta asignar ' + lb(d) : 'Sobran ' + lb(-d);
+    return d;
+  };
+  const pintar = () => {
+    q('#trs').innerHTML = tr.map((x, i) => `<div class="card" style="padding:12px;margin-bottom:8px"><div class="row"><b>Transporte ${i+1}</b>${tr.length > 1 ? `<button class="link" style="flex:0" data-del="${i}">Quitar</button>` : ''}</div>
+      <input class="i" data-i="${i}" data-k="libras" type="number" inputmode="decimal" placeholder="Libras" value="${esc(x.libras)}" style="margin-top:6px">
+      <div class="row" style="margin-top:6px"><input class="i" data-i="${i}" data-k="placa" placeholder="Placa" value="${esc(x.placa)}"><input class="i" data-i="${i}" data-k="licencia" placeholder="Licencia" value="${esc(x.licencia)}"></div></div>`).join('');
+    q('#trs').querySelectorAll('input').forEach(el => el.oninput = () => { tr[el.dataset.i][el.dataset.k] = el.value; calc(); });
+    q('#trs').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { tr.splice(+b.dataset.del, 1); pintar(); });
+    calc();
+  };
+  m.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tipo = b.dataset.t; m.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('act', x === b)); calc(); });
+  q('#tv').oninput = calc;
+  q('#add').onclick = () => { tr.push({libras:'', placa:'', licencia:''}); pintar(); };
+  q('#x').onclick = () => m.remove();
+  q('#o').onclick = async () => {
+    if (Math.abs(calc()) > 1) return toast('Los transportes deben sumar el total con tara', 'err');
+    if (tr.some(x => !(parseFloat(x.libras) > 0) || !x.placa.trim() || !x.licencia.trim())) return toast('Completa libras, placa y licencia de cada transporte', 'err');
+    if (!await confirmar('Enviar reporte', 'Se guardará en la hoja y se enviará a los usuarios que reciben reportes.', 'Enviar', 'verde')) return;
+    q('#o').disabled = true;
+    try {
+      const r = await apiSesion({action:'despacho', datos:{fecha, taraTipo:tipo, taraValor:parseFloat(q('#tv').value) || 0,
+        transportes: tr.map(x => ({libras:parseFloat(x.libras), placa:x.placa.trim().toUpperCase(), licencia:x.licencia.trim()}))}});
+      if (!r.ok) throw new Error(r.error);
+      m.remove(); toast('✓ Reporte enviado', 'ok');
+      modal(`<h3>Reporte enviado</h3><p class="muted">Correo: ${esc(r.enviado)}</p><pre style="white-space:pre-wrap;font:14px/1.45 system-ui;background:#f6f0e7;padding:12px;border-radius:10px">${esc(r.texto)}</pre>`);
+    } catch(e) { q('#o').disabled = false; toast(e.message || 'Sin conexión', 'err'); }
+  };
+  pintar();
 }
 
 /* ---------------- Cálculos locales ---------------- */
