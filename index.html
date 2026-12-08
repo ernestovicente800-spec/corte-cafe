@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -237,6 +237,7 @@ const Demo = (() => {
         const anul = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA));
         for (const r of (req.registros||[])) {
           if (ex.has(r.id)) { out.aceptados.push(r.id); continue; }
+          if (r.tipo === 'PAGO') { (d.pagos = d.pagos || {})[r.periodoId + '|' + r.cortadorId] = hoyTxt(); out.aceptados.push(r.id); continue; }
           if (['CORTADOR','PESAJE_ABRE','PESAJE_CIERRA','REPORTE'].includes(r.tipo)) {
             if (r.tipo === 'CORTADOR' && !d.cortadores.find(c => c.id === r.cortadorId)) d.cortadores.push({id:r.cortadorId,nombre:r.cortadorNombre,telefono:r.telefono||'',dui:r.dui||'',zonaId:r.zonaId,activo:true,estado:tiene('cortadores')?'Aprobado':'Pendiente'});
             out.aceptados.push(r.id); continue;
@@ -347,6 +348,19 @@ const Demo = (() => {
       case 'eliminarZona': { const z = d.zonas.find(x=>x.id===req.datos.id); if (z.principal) return {ok:false,error:'No se puede eliminar la zona principal.'}; z.activa=false; z.eliminada=true; guardar(d); return {ok:true}; }
       case 'guardarDestino': { d.destinos = d.destinos||[]; const x=req.datos; if (x.id) Object.assign(d.destinos.find(y=>y.id===x.id),x); else d.destinos.push({...x,id:sigId(d.destinos.map(y=>y.id),'B',2)}); guardar(d); return {ok:true}; }
       case 'aprobarCortador': { d.cortadores.find(c=>c.id===req.datos.id).estado='Aprobado'; guardar(d); return {ok:true}; }
+      case 'estadoPeriodo': case 'cerrarPeriodo': case 'planilla': {
+        const an = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA)); d.cerrados = d.cerrados || []; d.planillas = d.planillas || {};
+        const netos = d.registros.filter(r=>r.tipo!=='ANULACION' && !an.has(r.id) && !r.periodo);
+        const pc = {}; netos.forEach(r => { const c = pc[r.cortadorId] = pc[r.cortadorId] || {cortadorId:r.cortadorId,nombre:r.cortadorNombre,libras:0,monto:0}; c.libras += r.libras; c.monto = Math.round(c.libras*tarifaDe(d,r.fecha)*100)/100; });
+        const filas = Object.values(pc); const monto = filas.reduce((a,c)=>a+c.monto,0);
+        if (a === 'estadoPeriodo') return {ok:true,periodo:{id:'P'+String(d.cerrados.length+1).padStart(3,'0'),inicio:d.periodoInicio},corte:req.datos.corte||hoyTxt(),
+          faltantes:{abiertos:[],sinReporte:[],pendientes:d.cortadores.filter(c=>c.estado==='Pendiente'&&pc[c.id]).map(c=>c.nombre)},resumen:{cortadores:filas.length,libras:netos.reduce((x,r)=>x+r.libras,0),monto},cerrados:d.cerrados};
+        if (a === 'cerrarPeriodo') { const id = 'P'+String(d.cerrados.length+1).padStart(3,'0'); netos.forEach(r => r.periodo = id);
+          d.planillas[id] = filas.map((c,i)=>({...c,n:i+1})); d.cerrados.unshift({id,inicio:d.periodoInicio,cierre:req.datos.corte,libras:0,monto,cortadores:filas.length,pagados:0,pdf:''});
+          d.periodoInicio = hoyTxt(); guardar(d); return {ok:true,periodoId:id}; }
+        const per = d.cerrados.find(x=>x.id===req.datos.periodoId);
+        return {ok:true,periodo:per,filas:(d.planillas[per.id]||[]).map(f=>({...f,pagado:!!(d.pagos||{})[per.id+'|'+f.cortadorId]}))};
+      }
       case 'logout': delete d.sesiones[req.token]; guardar(d); return {ok:true};
     }
     return {ok:false,error:'Acción desconocida'};
@@ -611,7 +625,7 @@ const Vistas = {
       puede('zonas') && `<button class="tile" onclick="ir('zonas')"><span class="ico">🗺️</span><div><b>Zonas</b><small>${zonas.length} activas</small></div></button>`,
       puede('usuarios') && `<button class="tile" onclick="ir('usuarios')"><span class="ico">🔑</span><div><b>Usuarios</b><small>Accesos y claves</small></div></button>`,
       puede('config') && `<button class="tile" onclick="ir('config')"><span class="ico">⚙️</span><div><b>Configuración</b><small>Tarifa ${usd(S.cat?.tarifa || 0)}/lb</small></div></button>`,
-      (puede('periodos') || puede('pagos')) && `<button class="tile" onclick="toast('Planilla y pagos llegan en la Fase 2')"><span class="ico">🧾</span><div><b>Planilla y pagos</b><small>Próximamente</small></div></button>`,
+      (puede('periodos') || puede('pagos')) && `<button class="tile" onclick="ir('planilla')"><span class="ico">🧾</span><div><b>Planilla y pagos</b><small>Cierre y pagos</small></div></button>`,
     ].filter(Boolean).join('');
     V(`${cabecera(cfg.finca_nombre || 'Corte de Café', `Hola, ${u.nombre.split(' ')[0]} · ${fechaLarga(hoyTxt())}`, false)}
     <main>
@@ -734,7 +748,7 @@ const Vistas = {
   async pendientes() {
     const regs = (await DB.allRegs()).filter(r => r.estado !== 'enviado').sort((a,b) => a.creado < b.creado ? -1 : 1);
     const rech = regs.filter(r => r.estado === 'rechazado'), pend = regs.filter(r => r.estado === 'pendiente');
-    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
+    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado), PAGO:'Pago · ' + esc(r.cortadorNombre) + ' · ' + usd(r.monto)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
     V(`${cabecera('Pendientes')}
     <main>
       ${rech.length ? `<div class="card"><h2>Con problema (${rech.length})</h2>
@@ -1114,6 +1128,76 @@ Vistas.reportePesaje = async () => {
     await DB.set('reportePendiente', null);
     toast('✓ Reporte guardado', 'ok'); reemplazar('inicio'); sincronizar();
   };
+};
+
+/* ---------------- Fase 2: planilla y pagos ---------------- */
+Vistas.planilla = async () => {
+  V(`${cabecera('Planilla y pagos')}<main><p class="muted center">Cargando…</p></main>`);
+  const corte = S._corte || hoyTxt();
+  let r;
+  try { r = await apiSesion({action:'estadoPeriodo', datos:{corte}}); if (!r.ok) throw new Error(r.error); }
+  catch(e) {
+    const g = (await DB.get('planillasGuardadas')) || [];
+    V(`${cabecera('Planilla y pagos')}<main><div class="aviso amb">${esc(e.message && !/fetch|conexi/i.test(e.message) ? e.message : 'Sin señal.')} Puedes marcar pagos en las planillas ya descargadas en este teléfono:</div>
+      <div class="card" style="padding:4px 14px">${g.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id}</small></div></div>`).join('') || '<p class="muted">Ninguna todavía.</p>'}</div></main>`);
+    document.querySelectorAll('[data-p]').forEach(el => el.onclick = () => ir('planillaDetalle', el.dataset.p));
+    return;
+  }
+  const f = r.faltantes, hay = f.abiertos.length + f.sinReporte.length + f.pendientes.length;
+  const lista = (t, a) => a.length ? `<b>${t}</b>${a.map(x => `<div style="margin:4px 0 0 8px">• ${esc(x)}</div>`).join('')}` : '';
+  V(`${cabecera('Planilla y pagos')}
+  <main>
+    <div class="card"><h2>Periodo abierto</h2><p style="margin:0">Desde <b>${fechaLarga(r.periodo.inicio)}</b></p>
+      <label class="f">Fecha de corte</label>
+      <div class="row"><input class="i" id="corte" type="date" value="${r.corte}" min="${r.periodo.inicio}" max="${hoyTxt()}"><button class="btn sec chico" style="flex:0" id="rev">Revisar</button></div></div>
+    ${hay ? `<div class="aviso rojo"><b>No se puede cerrar todavía. Falta:</b><div style="height:6px"></div>${lista('Pesajes abiertos:', f.abiertos)}${lista('Pesajes cerrados sin reporte recibido:', f.sinReporte)}${lista('Cortadores pendientes de aprobación:', f.pendientes)}</div>`
+      : '<div class="aviso verde">✓ No se detectan datos faltantes.</div>'}
+    <div class="kpis"><div class="kpi"><b>${r.resumen.cortadores}</b><small>cortadores</small></div><div class="kpi"><b>${lb(r.resumen.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${usd(r.resumen.monto)}</b><small>a pagar</small></div></div>
+    ${r.resumen.ajuste ? `<div class="aviso amb">Incluye ${lb(r.resumen.ajuste)} de días anteriores que llegaron tarde (ajuste).</div>` : ''}
+    ${puede('periodos') ? `<button class="btn rojo big" id="cerrar" ${hay ? 'disabled' : ''}>Cerrar periodo y generar planilla</button>` : ''}
+    <div class="card"><h2>Planillas cerradas</h2>
+      ${r.cerrados.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id} · ${usd(x.monto)} · ${x.pagados}/${x.cortadores} pagados</small></div>
+        <span class="tag ${x.pagados >= x.cortadores ? 'ok' : 'pend'}">${x.pagados >= x.cortadores ? 'pagada' : 'pendiente'}</span></div>`).join('') || '<p class="muted">Todavía no hay planillas cerradas.</p>'}</div>
+  </main>`);
+  $('#rev').onclick = () => { S._corte = $('#corte').value; render(); };
+  document.querySelectorAll('[data-p]').forEach(el => el.onclick = () => ir('planillaDetalle', el.dataset.p));
+  const c = $('#cerrar');
+  if (c) c.onclick = async () => {
+    if (!await confirmar('¿Seguro que no faltan registros?', 'Revisa que todos los teléfonos hayan sincronizado. Después de cerrar, la planilla de ' + fechaLarga(r.periodo.inicio) + ' al ' + fechaLarga(r.corte) + ' ya no cambia.', 'Sí, cerrar periodo')) return;
+    c.disabled = true; c.textContent = 'Generando planilla…';
+    try { const x = await apiSesion({action:'cerrarPeriodo', datos:{corte:r.corte, confirmado:true}}); if (!x.ok) throw new Error(x.error);
+      S._corte = null; toast('✓ Periodo cerrado', 'ok'); reemplazar('inicio'); ir('planillaDetalle', x.periodoId); }
+    catch(e) { c.disabled = false; c.textContent = 'Cerrar periodo y generar planilla'; toast(e.message || 'Sin conexión', 'err'); }
+  };
+};
+
+Vistas.planillaDetalle = async (id) => {
+  V(`${cabecera('Planilla')}<main><p class="muted center">Cargando…</p></main>`);
+  let r, sinRed = false;
+  try { r = await apiSesion({action:'planilla', datos:{periodoId:id}}); if (!r.ok) throw new Error(r.error);
+    await DB.set('planilla_' + id, r);
+    const g = ((await DB.get('planillasGuardadas')) || []).filter(x => x.id !== id); g.unshift(r.periodo); await DB.set('planillasGuardadas', g.slice(0, 6)); }
+  catch(e) { r = await DB.get('planilla_' + id); sinRed = true; if (!r) return V(`${cabecera('Planilla')}<main><div class="aviso amb">Sin señal y esta planilla no está guardada en el teléfono.</div></main>`); }
+  const loc = (await DB.get('pagosLocales')) || {};
+  const filas = r.filas.map(f => ({...f, local: !f.pagado && loc[id + '|' + f.cortadorId]}));
+  const total = filas.reduce((a, f) => a + f.monto, 0), pagado = filas.filter(f => f.pagado || f.local).reduce((a, f) => a + f.monto, 0);
+  V(`${cabecera('Planilla ' + r.periodo.id, fechaLarga(r.periodo.inicio) + ' al ' + fechaLarga(r.periodo.cierre))}
+  <main>
+    ${sinRed ? '<div class="aviso amb">Sin señal: los pagos se guardan en el teléfono y se envían después.</div>' : ''}
+    <div class="kpis"><div class="kpi"><b>${usd(total)}</b><small>total</small></div><div class="kpi"><b>${usd(pagado)}</b><small>pagado</small></div><div class="kpi"><b>${usd(total - pagado)}</b><small>pendiente</small></div></div>
+    ${r.periodo.pdf ? `<a class="btn sec" style="text-align:center;text-decoration:none" href="${esc(r.periodo.pdf)}" target="_blank" rel="noopener">📄 Ver planilla en PDF</a>` : ''}
+    <div class="card" style="padding:4px 10px"><table class="tb"><thead><tr><th>N°</th><th>Nombre</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>
+      ${filas.map(f => `<tr><td>${f.n}</td><td><b>${esc(f.nombre)}</b><br><small class="muted">${lb(f.libras)}</small></td><td style="text-align:right;white-space:nowrap">${usd(f.monto)}</td>
+        <td style="text-align:right">${f.pagado ? `<span class="tag ok">✓ pagado</span>` : f.local ? '<span class="tag pend">✓ por enviar</span>' : puede('pagos') ? `<button class="btn verde chico" data-pg="${esc(f.cortadorId)}">Pagar</button>` : '<span class="tag gris">pendiente</span>'}</td></tr>`).join('')}
+    </tbody></table></div>
+  </main>`);
+  document.querySelectorAll('[data-pg]').forEach(b => b.onclick = async () => {
+    const f = filas.find(x => x.cortadorId === b.dataset.pg);
+    if (!await confirmar('Pagar a ' + f.nombre, 'Confirma que entregaste ' + usd(f.monto) + ' (' + lb(f.libras) + ').', 'Sí, pagado', 'verde')) return;
+    await DB.putReg(regBase('PAGO', {periodoId:id, cortadorId:f.cortadorId, cortadorNombre:f.nombre, monto:f.monto}));
+    loc[id + '|' + f.cortadorId] = hoyTxt(); await DB.set('pagosLocales', loc);
+    toast('✓ Pago registrado', 'ok'); render(); sincronizar();
+  });
 };
 
 /* ---------------- Cálculos locales ---------------- */

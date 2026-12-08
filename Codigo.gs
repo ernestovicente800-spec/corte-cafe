@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.3.0';
+var VERSION = '1.4.0';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -45,7 +45,7 @@ var HOJAS = {
                'Telegram chat ID', 'Creado', 'Último acceso', 'Clave (cifrada)', 'Sal'],
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
                'Anula a', 'Motivo', 'Usuario ID', 'Usuario', 'Dispositivo', 'Registrado en (teléfono)',
-               'Sincronizado', 'Pesaje'],
+               'Sincronizado', 'Pesaje', 'Periodo'],
   Periodos:   ['ID', 'Inicio', 'Cierre', 'Estado', 'Cerrado por', 'Total libras', 'Total US$', 'PDF'],
   Planilla:   ['Periodo', 'N°', 'Cortador ID', 'Cortador', 'Libras', 'Monto US$', 'Pagado', 'Saldo'],
   Pagos:      ['ID', 'Periodo', 'Cortador ID', 'Cortador', 'Monto US$', 'Fecha de pago', 'Pagado por', 'Notas'],
@@ -199,6 +199,9 @@ function doPost(e) {
       case 'eliminarZona':     return json(conPermiso(user, 'zonas', function () { return apiEliminarZona(user, req.datos || {}); }));
       case 'guardarDestino':   return json(conPermiso(user, 'config', function () { return apiGuardarDestino(user, req.datos || {}); }));
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
+      case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiEstadoPeriodo(req.datos || {}); }));
+      case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'planilla':         return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiPlanilla(req.datos || {}); }));
       case 'logout':           cerrarSesion(req.token); return json({ ok: true });
       default:                 return json({ ok: false, error: 'Acción desconocida' });
     }
@@ -206,6 +209,11 @@ function doPost(e) {
     bitacora('Sistema', 'Error', String(err && err.stack || err));
     return json({ ok: false, error: 'Error del servidor: ' + err.message });
   }
+}
+
+function conAlguno(user, lista, fn) {
+  if (!lista.some(function (p) { return user.permisos.indexOf(p) >= 0; })) return { ok: false, error: 'No tienes permiso para esta sección.' };
+  return fn();
 }
 
 function conPermiso(user, permiso, fn) {
@@ -274,10 +282,11 @@ function apiBootstrap(user) {
 function apiSync(user, req) {
   var lista = req.registros || [];
   var resultado = { ok: true, aceptados: [], rechazados: [] };
-  if (lista.length && user.permisos.indexOf('registrar') < 0) {
-    lista.forEach(function (r) { resultado.rechazados.push({ id: r.id, motivo: 'Sin permiso para registrar' }); });
-    return resultado;
-  }
+  lista = lista.filter(function (r) {
+    var ok = user.permisos.indexOf(r.tipo === 'PAGO' ? 'pagos' : 'registrar') >= 0;
+    if (!ok) resultado.rechazados.push({ id: r.id, motivo: 'Sin permiso' });
+    return ok;
+  });
   if (lista.length) {
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
@@ -285,11 +294,11 @@ function apiSync(user, req) {
       var sh = hoja('Registros');
       var existentes = {};
       var anulados = {};
-      var pesajeDe = {};
+      var pesajeDe = {}, periodoDe = {};
       if (sh.getLastRow() > 1) {
-        var datos = sh.getRange(2, 1, sh.getLastRow() - 1, 17).getValues();
+        var datos = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues();
         datos.forEach(function (f) {
-          existentes[f[0]] = f[3]; pesajeDe[f[0]] = f[16];
+          existentes[f[0]] = f[3]; pesajeDe[f[0]] = f[16]; periodoDe[f[0]] = f[17];
           if (f[3] === 'ANULACION' && f[9]) anulados[f[9]] = true;
         });
       }
@@ -310,8 +319,10 @@ function apiSync(user, req) {
         }
         if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'REPORTE') { guardarReportePesaje(user, r); resultado.aceptados.push(r.id); return; }
+        if (r.tipo === 'PAGO') { guardarPago(user, r); resultado.aceptados.push(r.id); return; }
         if (existentes[r.id]) { resultado.aceptados.push(r.id); return; }   // ya estaba: no duplicar
         var err = validarRegistro(r, cortadores, zonas, max, existentes, anulados);
+        if (!err && r.tipo === 'ANULACION' && periodoDe[r.anulaA]) err = 'Esa pesada ya está en una planilla cerrada';
         var yaRep = r.tipo === 'ANULACION' && (conReporte[r.fecha] || repPesaje[pesajeDe[r.anulaA]]);
         if (!err && yaRep && !esAdmin) err = 'El reporte de ese pesaje ya fue enviado: solo un administrador puede eliminar';
         if (err) { resultado.rechazados.push({ id: r.id, motivo: err }); return; }
@@ -395,12 +406,12 @@ function apiResumen(fechaTxt) {
 function registrosNetos() {
   var sh = hoja('Registros');
   if (sh.getLastRow() < 2) return [];
-  var d = sh.getRange(2, 1, sh.getLastRow() - 1, 17).getValues();
+  var d = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues();
   var anuladas = {};
   d.forEach(function (f) { if (f[3] === 'ANULACION') anuladas[f[9]] = true; });
   return d.filter(function (f) { return f[3] === 'PESADA' && !anuladas[f[0]]; })
     .map(function (f) {
-      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zona: f[7], libras: Number(f[8]), usuario: f[12], pesaje: f[16] };
+      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zona: f[7], libras: Number(f[8]), usuario: f[12], pesaje: f[16], periodo: f[17] };
     });
 }
 
@@ -722,6 +733,174 @@ function catalogo(user) {
   }
   c.user = publicoUsuario(user);
   return c;
+}
+
+// ── Fase 2: cierre de periodo, planilla y pagos ──
+function r2(n) { return Math.round(Number(n || 0) * 100) / 100; }
+
+function sumarDia(txt, n) { var d = parseFecha(txt); d.setDate(d.getDate() + n); return fmt(d); }
+
+function calcularPlanilla(inicio, corte) {
+  var tar = leerTarifas(), netos = registrosNetos().filter(function (g) { return !g.periodo && g.fecha <= corte; });
+  var dias = []; for (var f = inicio; f <= corte; f = sumarDia(f, 1)) dias.push(f);
+  var porC = {}, porZona = {}, libras = 0, monto = 0, ajuste = 0;
+  netos.forEach(function (g) {
+    var c = porC[g.cortadorId] = porC[g.cortadorId] || { id: g.cortadorId, nombre: g.cortador, dias: {}, ajuste: 0, libras: 0, monto: 0 };
+    if (g.fecha < inicio) { c.ajuste += g.libras; ajuste += g.libras; } else c.dias[g.fecha] = (c.dias[g.fecha] || 0) + g.libras;
+    var m = g.libras * tarifaDe(tar, g.fecha);
+    c.libras += g.libras; c.monto += m; libras += g.libras; monto += m;
+    porZona[g.zona] = (porZona[g.zona] || 0) + g.libras;
+  });
+  var filas = Object.keys(porC).map(function (k) { var c = porC[k]; c.libras = r1(c.libras); c.monto = r2(c.monto); return c; })
+    .sort(function (a, b) { return String(a.nombre).localeCompare(String(b.nombre)); });
+  return { filas: filas, dias: dias, ids: netos.map(function (g) { return g.id; }), libras: r1(libras),
+    monto: r2(filas.reduce(function (a, c) { return a + c.monto; }, 0)), ajuste: r1(ajuste), porZona: porZona };
+}
+
+function faltantesPeriodo(inicio, corte, calc) {
+  var pes = filasDe('Pesajes', 9);
+  var abiertos = pes.filter(function (f) { return f[8] === 'Abierto' && fmt(f[1]) <= corte; })
+    .map(function (f) { return f[4] + ' (' + String(f[5]).split(' · ')[0] + ') · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])); });
+  var reps = filasDe('Reportes', 3), conRep = {}, desde = '9999';
+  reps.forEach(function (f) { conRep[f[2]] = 1; if (fmt(f[1]) < desde) desde = fmt(f[1]); });
+  var sinReporte = reps.length ? pes.filter(function (f) { var x = fmt(f[1]); return f[8] === 'Cerrado' && x >= desde && x >= inicio && x <= corte && !conRep[f[0]]; })
+    .map(function (f) { return f[4] + ' · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])); }) : [];
+  var enPlanilla = {}; calc.filas.forEach(function (c) { enPlanilla[c.id] = 1; });
+  var pendientes = leerCortadores().filter(function (c) { return c.estado === 'Pendiente' && enPlanilla[c.id]; }).map(function (c) { return c.id + ' ' + c.nombre; });
+  return { abiertos: abiertos, sinReporte: sinReporte, pendientes: pendientes };
+}
+
+function periodosCerrados() {
+  var pagados = {}, total = {};
+  filasDe('Planilla', 7).forEach(function (f) { total[f[0]] = (total[f[0]] || 0) + 1; if (f[6] === 'Sí') pagados[f[0]] = (pagados[f[0]] || 0) + 1; });
+  return filasDe('Periodos', 8).filter(function (f) { return f[3] === 'Cerrado'; }).reverse().slice(0, 12).map(function (f) {
+    return { id: f[0], inicio: fmt(f[1]), cierre: fmt(f[2]), libras: Number(f[5] || 0), monto: Number(f[6] || 0), pdf: f[7] || '',
+      cortadores: total[f[0]] || 0, pagados: pagados[f[0]] || 0 };
+  });
+}
+
+function apiEstadoPeriodo(d) {
+  var per = periodoAbierto();
+  if (!per) return { ok: false, error: 'No hay periodo abierto.' };
+  var inicio = fmt(per.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) ? d.corte : hoy;
+  if (corte < inicio) return { ok: false, error: 'La fecha de corte es anterior al inicio del periodo (' + fechaTexto(inicio) + ').' };
+  var calc = calcularPlanilla(inicio, corte);
+  return { ok: true, periodo: { id: per.id, inicio: inicio }, corte: corte, faltantes: faltantesPeriodo(inicio, corte, calc),
+    resumen: { cortadores: calc.filas.length, libras: calc.libras, monto: calc.monto, ajuste: calc.ajuste }, cerrados: periodosCerrados() };
+}
+
+function apiCerrarPeriodo(user, d) {
+  if (!d.confirmado) return { ok: false, error: 'Falta confirmar el cierre.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var est = apiEstadoPeriodo(d);
+    if (!est.ok) return est;
+    var fa = est.faltantes;
+    if (fa.abiertos.length || fa.sinReporte.length || fa.pendientes.length) return { ok: false, error: 'Todavía faltan datos. Revisa la lista antes de cerrar.' };
+    var per = est.periodo, corte = est.corte, calc = calcularPlanilla(per.inicio, corte);
+    if (calc.filas.length) {
+      hoja('Planilla').getRange(hoja('Planilla').getLastRow() + 1, 1, calc.filas.length, 8)
+        .setValues(calc.filas.map(function (c, i) { return [per.id, i + 1, c.id, c.nombre, c.libras, c.monto, 'No', c.monto]; }));
+      var rs = hoja('Registros'), n = rs.getLastRow() - 1;
+      var ids = rs.getRange(2, 1, n, 1).getValues(), col = rs.getRange(2, 18, n, 1).getValues(), marca = {};
+      calc.ids.forEach(function (x) { marca[x] = 1; });
+      ids.forEach(function (f, k) { if (marca[f[0]]) col[k][0] = per.id; });
+      rs.getRange(2, 18, n, 1).setValues(col);
+    }
+    var ps = hoja('Periodos'), pids = ps.getRange(2, 1, ps.getLastRow() - 1, 1).getValues().map(function (f) { return f[0]; });
+    var fila = pids.indexOf(per.id) + 2;
+    ps.getRange(fila, 3, 1, 5).setValues([[parseFecha(corte), 'Cerrado', user.nombre, calc.libras, calc.monto]]);
+    ps.appendRow([siguienteId(pids, 'P', 3), parseFecha(sumarDia(corte, 1)), '', 'Abierto', '', '', '', '']);
+    var url = '', blob = null;
+    try { var pdf = generarPlanillaPDF(per.id, per.inicio, corte, calc); url = pdf.getUrl(); blob = pdf.getBlob(); ps.getRange(fila, 8).setValue(url); }
+    catch (e) { bitacora('Sistema', 'Error PDF', e.message); }
+    var cfg = leerConfig();
+    var correos = leerUsuarios().filter(function (u) { return u.activo && u.recibeReportes && u.correo; }).map(function (u) { return u.correo; });
+    if (correos.length) {
+      try {
+        var o = { to: correos.join(','), subject: 'Planilla ' + fechaTexto(per.inicio) + ' al ' + fechaTexto(corte) + ' · ' + cfg.finca_nombre,
+          body: 'Planilla cerrada por ' + user.nombre + '\nCortadores: ' + calc.filas.length + '\nLibras: ' + calc.libras + '\nTotal a pagar: $' + calc.monto.toFixed(2) + (url ? '\n\nPDF: ' + url : '') };
+        if (blob) o.attachments = [blob];
+        MailApp.sendEmail(o);
+      } catch (e) { bitacora('Sistema', 'Error correo planilla', e.message); }
+    }
+    bitacora(user.usuario, 'Cerrar periodo', per.id + ' · ' + per.inicio + ' a ' + corte + ' · $' + calc.monto);
+    return { ok: true, periodoId: per.id, pdf: url };
+  } finally { lock.releaseLock(); }
+}
+
+function carpetaHija(nombre) {
+  var padre = DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next();
+  var it = padre.getFoldersByName(nombre);
+  return it.hasNext() ? it.next() : padre.createFolder(nombre);
+}
+
+function generarPlanillaPDF(perId, inicio, corte, calc) {
+  var cfg = leerConfig(), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+  var doc = DocumentApp.create('Planilla ' + perId);
+  var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(30).setMarginBottom(30).setMarginLeft(30).setMarginRight(30);
+  body.getParagraphs()[0].setText(cfg.finca_nombre).setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  var tars = {}; leerTarifas().forEach(function (t) { var x = fmt(t.desde); if (x <= corte) tars[x] = t.tarifa; });
+  body.appendParagraph('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' +
+    tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId);
+  var conAj = calc.ajuste > 0;
+  var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8); }))
+    .concat(conAj ? ['Ajuste*'] : []).concat(['Libras', 'Monto', 'Firma o huella']);
+  var num = function (n) { return n ? String(r1(n)) : ''; };
+  var data = [head].concat(calc.filas.map(function (c, i) {
+    return [String(i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat(conAj ? [num(c.ajuste)] : [])
+      .concat([String(c.libras), '$' + c.monto.toFixed(2), '']);
+  }));
+  var tot = ['', 'TOTAL'].concat(calc.dias.map(function (x) { return num(calc.filas.reduce(function (a, c) { return a + (c.dias[x] || 0); }, 0)); }))
+    .concat(conAj ? [num(calc.ajuste)] : []).concat([String(calc.libras), '$' + calc.monto.toFixed(2), '']);
+  data.push(tot);
+  var t = body.appendTable(data);
+  var st = {}; st[DocumentApp.Attribute.FONT_SIZE] = 8; t.setAttributes(st);
+  var nCol = head.length;
+  t.setColumnWidth(0, 22); t.setColumnWidth(1, 120); t.setColumnWidth(nCol - 1, 120); t.setColumnWidth(nCol - 2, 50); t.setColumnWidth(nCol - 3, 42);
+  for (var c = 0; c < nCol; c++) {
+    t.getRow(0).getCell(c).setBackgroundColor('#3b2a20').editAsText().setForegroundColor('#ffffff').setBold(true);
+    t.getRow(data.length - 1).getCell(c).editAsText().setBold(true);
+  }
+  for (var r = 1; r < data.length - 1; r++) t.getRow(r).setMinimumHeight(26);
+  if (conAj) body.appendParagraph('* Ajuste: libras de días anteriores que llegaron después del cierre del periodo anterior.').setFontSize(8);
+  body.appendParagraph('\n\nPagado por: ______________________________          Revisado por: ______________________________');
+  body.appendPageBreak();
+  body.appendParagraph('Resumen por zona').setHeading(DocumentApp.ParagraphHeading.HEADING3);
+  body.appendTable([['Zona', 'Libras']].concat(Object.keys(calc.porZona).map(function (z) { return [z, String(r1(calc.porZona[z]))]; })))
+    .setAttributes(st);
+  doc.saveAndClose();
+  var archivo = DriveApp.getFileById(doc.getId());
+  var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName('Planilla_' + inicio + '_al_' + corte + '.pdf'));
+  archivo.setTrashed(true);
+  return pdf;
+}
+
+function apiPlanilla(d) {
+  var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
+  if (!per) return { ok: false, error: 'Periodo no encontrado.' };
+  var fechas = {};
+  filasDe('Pagos', 7).forEach(function (f) { if (f[1] === d.periodoId) fechas[f[2]] = { fecha: fmt(f[5]), por: f[6] }; });
+  var filas = filasDe('Planilla', 8).filter(function (f) { return f[0] === d.periodoId; }).map(function (f) {
+    return { n: f[1], cortadorId: f[2], nombre: f[3], libras: Number(f[4]), monto: Number(f[5]), pagado: f[6] === 'Sí', pago: fechas[f[2]] || null };
+  });
+  return { ok: true, periodo: { id: per[0], inicio: fmt(per[1]), cierre: fmt(per[2]), pdf: per[7] || '' }, filas: filas };
+}
+
+function guardarPago(user, r) {
+  var sh = hoja('Planilla');
+  if (sh.getLastRow() < 2) return;
+  var filas = sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues();
+  for (var k = 0; k < filas.length; k++) {
+    if (filas[k][0] === r.periodoId && filas[k][2] === r.cortadorId) {
+      if (filas[k][6] === 'Sí') return;
+      sh.getRange(k + 2, 7, 1, 2).setValues([['Sí', 0]]);
+      hoja('Pagos').appendRow([r.id, r.periodoId, r.cortadorId, filas[k][3], Number(filas[k][5]), new Date(r.creado || new Date()), user.nombre, '']);
+      bitacora(user.usuario, 'Pago', r.periodoId + ' · ' + filas[k][3] + ' · $' + filas[k][5]);
+      return;
+    }
+  }
 }
 
 function borrarCache() { CacheService.getScriptCache().remove('catalogo'); }
