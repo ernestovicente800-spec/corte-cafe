@@ -86,6 +86,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
 .logo{height:170px;margin:-16px -16px 6px;background:linear-gradient(rgba(0,0,0,0) 55%,var(--crema)),url(fondo.jpg) center 30%/cover}
 .hidden{display:none!important}
 .foot{display:flex;gap:10px;padding:0 16px 22px}
+.tb{width:100%;border-collapse:collapse;font-size:14px}.tb th{text-align:left;color:var(--suave);font-weight:600;padding:9px 6px;border-bottom:2px solid var(--linea);cursor:pointer;white-space:nowrap}.tb td{padding:11px 6px;border-bottom:1px solid var(--linea)}.tb tr[data-id]{cursor:pointer}.tb tr[data-id]:active{background:#f6f0e7}
 .link{background:none;border:0;color:var(--cafe2);text-decoration:underline;cursor:pointer;font-size:15px;padding:8px}
 </style>
 </head>
@@ -107,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -146,7 +147,7 @@ function confirmar(titulo, texto, ok='Sí, continuar', clase='rojo') {
 
 /* ---------------- Almacenamiento local (IndexedDB) ---------------- */
 const DB = (() => {
-  let db = null; const mem = {kv:new Map(), reg:new Map()};
+  let db = null; const mem = {kv:new Map(), reg:new Map()}; let cache = null;
   const abrir = () => new Promise((res) => {
     try {
       const rq = indexedDB.open('corte-cafe', 1);
@@ -172,10 +173,10 @@ const DB = (() => {
     async get(k) { if (!db) return mem.kv.get(k); return tx('kv','readonly', s => req(s.get(k))); },
     async set(k, v) { if (!db) { mem.kv.set(k, v); return; } return tx('kv','readwrite', s => { s.put(v, k); }); },
     async del(k) { if (!db) { mem.kv.delete(k); return; } return tx('kv','readwrite', s => { s.delete(k); }); },
-    async putReg(r) { if (!db) { mem.reg.set(r.id, r); return; } return tx('registros','readwrite', s => { s.put(r); }); },
-    async putRegs(list) { if (!db) { list.forEach(r => mem.reg.set(r.id, r)); return; } return tx('registros','readwrite', s => { list.forEach(r => s.put(r)); }); },
-    async delReg(id) { if (!db) { mem.reg.delete(id); return; } return tx('registros','readwrite', s => { s.delete(id); }); },
-    async allRegs() { if (!db) return [...mem.reg.values()]; return tx('registros','readonly', s => req(s.getAll())); },
+    async putReg(r) { if (cache) cache.set(r.id, r); if (!db) { mem.reg.set(r.id, r); return; } return tx('registros','readwrite', s => { s.put(r); }); },
+    async putRegs(list) { if (cache) list.forEach(r => cache.set(r.id, r)); if (!db) { list.forEach(r => mem.reg.set(r.id, r)); return; } return tx('registros','readwrite', s => { list.forEach(r => s.put(r)); }); },
+    async delReg(id) { if (cache) cache.delete(id); if (!db) { mem.reg.delete(id); return; } return tx('registros','readwrite', s => { s.delete(id); }); },
+    async allRegs() { if (!db) return [...mem.reg.values()]; if (!cache) cache = new Map((await tx('registros','readonly', s => req(s.getAll()))).map(r => [r.id, r])); return [...cache.values()]; },
   };
 })();
 
@@ -236,7 +237,7 @@ const Demo = (() => {
         const anul = new Set(d.registros.filter(r=>r.tipo==='ANULACION').map(r=>r.anulaA));
         for (const r of (req.registros||[])) {
           if (ex.has(r.id)) { out.aceptados.push(r.id); continue; }
-          if (['CORTADOR','PESAJE_ABRE','PESAJE_CIERRA'].includes(r.tipo)) {
+          if (['CORTADOR','PESAJE_ABRE','PESAJE_CIERRA','REPORTE'].includes(r.tipo)) {
             if (r.tipo === 'CORTADOR' && !d.cortadores.find(c => c.id === r.cortadorId)) d.cortadores.push({id:r.cortadorId,nombre:r.cortadorNombre,telefono:r.telefono||'',dui:r.dui||'',zonaId:r.zonaId,activo:true,estado:tiene('cortadores')?'Aprobado':'Pendiente'});
             out.aceptados.push(r.id); continue;
           }
@@ -411,15 +412,17 @@ async function sincronizar(manual=false) {
       const token = cuentas[login]?.token;
       if (!token) { sinSesion.push(login); continue; }
       const lista = grupos[login];
-      for (let i = 0; i < lista.length; i += 100) {
-        const lote = lista.slice(i, i+100);
+      const normales = lista.filter(r => r.tipo !== 'REPORTE'), lotes = [];
+      for (let i = 0; i < normales.length; i += 100) lotes.push(normales.slice(i, i+100));
+      lista.filter(r => r.tipo === 'REPORTE').forEach(r => lotes.push([r]));
+      for (const lote of lotes) {
         const res = await api({action:'sync', token, registros:lote.map(limpiarParaEnvio)});
         if (res.error === 'SESION') { cuentas[login].token = null; await DB.set('cuentas', cuentas); sinSesion.push(login); break; }
         if (!res.ok) throw new Error(res.error || 'Error al sincronizar');
         const ahora = new Date().toISOString();
         const acept = new Set(res.aceptados), rech = new Map(res.rechazados.map(x => [x.id, x.motivo]));
         const cambios = lote.filter(r => acept.has(r.id) || rech.has(r.id)).map(r => acept.has(r.id)
-          ? {...r, estado:'enviado', enviadoEn:ahora, motivoRechazo:''}
+          ? {...r, estado:'enviado', enviadoEn:ahora, motivoRechazo:'', foto: r.foto ? '' : undefined}
           : {...r, estado:'rechazado', motivoRechazo:rech.get(r.id)});
         await DB.putRegs(cambios);
         enviados += res.aceptados.length; rechazados += res.rechazados.length;
@@ -448,7 +451,7 @@ function limpiarParaEnvio(r) {
 }
 async function guardarCatalogos(res) {
   if (!res || !res.zonas) return;
-  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[]};
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[]};
   (await DB.allRegs()).filter(r => r.tipo === 'CORTADOR' && r.estado !== 'enviado').forEach(r => {
     if (!S.cat.cortadores.some(c => c.id === r.cortadorId)) S.cat.cortadores.push({id:r.cortadorId,nombre:r.cortadorNombre,telefono:r.telefono||'',dui:r.dui||'',zonaId:r.zonaId,activo:true,estado:'Pendiente'});
   });
@@ -596,7 +599,7 @@ const Vistas = {
     await contar();
     const u = S.session.user; const cfg = S.cat?.config || {};
     const zonas = (S.cat?.zonas || []).filter(z => z.activa);
-    const zd = await zonaDelDia(); const pz = await DB.get('pesaje');
+    const zd = await zonaDelDia(); const pz = await DB.get('pesaje'); const rp = await DB.get('reportePendiente');
     const regsHoy = (await DB.allRegs()).filter(r => r.fecha === hoyTxt());
     const tot = totalesLocales(regsHoy);
     const tiles = [
@@ -613,6 +616,7 @@ const Vistas = {
     V(`${cabecera(cfg.finca_nombre || 'Corte de Café', `Hola, ${u.nombre.split(' ')[0]} · ${fechaLarga(hoyTxt())}`, false)}
     <main>
       ${!S.session.token ? `<div class="aviso rojo">Tu sesión venció. Puedes seguir registrando, pero para enviar los datos debes <b>salir y volver a entrar con señal</b>.</div>` : ''}
+      ${rp ? `<div class="aviso rojo"><b>Falta guardar el reporte</b> del pesaje en ${esc(rp.zonaNombre)}.<div style="height:8px"></div><button class="btn verde" onclick="ir('reportePesaje')">Completar reporte</button></div>` : ''}
       ${!puede('registrar') ? '' : pz ? `<div class="card" style="border-left:5px solid var(--verde)"><h2>Pesaje abierto</h2>
         <div class="row"><div><b>${esc(pz.zonaNombre)}</b><br><small class="muted">${fechaLarga(pz.fecha)} · desde ${pz.hora}</small></div>
         <button class="btn rojo chico" style="flex:0" id="cp">Cerrar pesaje</button></div>
@@ -627,7 +631,7 @@ const Vistas = {
     </main>
     <div class="foot"><button class="btn sec" id="salir">Salir</button></div>`);
     const ap = $('#ap'); if (ap) ap.onclick = () => abrirPesaje($('#zona').value);
-    const cp = $('#cp'); if (cp) cp.onclick = async () => { if (await confirmar('Cerrar pesaje', 'Ya no se podrán registrar pesadas en este pesaje.', 'Cerrar pesaje')) { await cerrarPesaje(); render(); sincronizar(); } };
+    const cp = $('#cp'); if (cp) cp.onclick = cerrarYReportar;
     $('#sy').onclick = () => sincronizar(true);
     $('#salir').onclick = salir;
   },
@@ -643,7 +647,7 @@ const Vistas = {
     if (!c) {
       V(`${cabecera('Registrar pesada', 'Pesaje: ' + pz.zonaNombre)}
       <main>
-        <button class="btn sec" id="nc">＋ Nuevo cortador</button>
+        <div class="row"><button class="btn rojo" id="cerrarP">🔒 Cerrar pesaje</button><button class="btn sec" id="nc">＋ Nuevo cortador</button></div>
         <input class="i" id="q" placeholder="🔎 Buscar cortador por nombre o código" autocomplete="off">
         <div class="card" style="padding:4px 14px"><div class="lista" id="res"></div></div>
         ${!cortadores.length ? '<div class="aviso amb">No hay cortadores cargados en este teléfono. Sincroniza con señal o pide al administrador que los registre.</div>' : ''}
@@ -659,7 +663,7 @@ const Vistas = {
         $('#res').querySelectorAll('.item').forEach(el => el.onclick = () => { S.pila[S.pila.length-1] = ['registrar',[el.dataset.id]]; render(); });
       };
       S._hoyPorCortador = porCortador((await DB.allRegs()).filter(r => r.fecha === hoyTxt()));
-      $('#q').oninput = pintar; pintar(); $('#q').focus(); $('#nc').onclick = formCortadorRapido;
+      $('#q').oninput = pintar; pintar(); $('#q').focus(); $('#nc').onclick = formCortadorRapido; $('#cerrarP').onclick = cerrarYReportar;
       return;
     }
     const hoyC = (S._hoyPorCortador || {})[c.id] || 0;
@@ -720,19 +724,17 @@ const Vistas = {
       <div class="card hidden" style="padding:4px 14px" id="listaC">
         ${Object.entries(pc).sort((a,b)=>b[1]-a[1]).map(([id,v]) => `<div class="item"><div class="t"><b>${esc(nombres[id])}</b><small>${id}</small></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted center">Sin datos</p>'}
       </div>
-      ${puede('registrar') ? '<button class="btn verde big" id="rep">🔒 Cerrar pesaje y enviar reporte</button>' : ''}
     </main>`);
     $('#tabE').onclick = () => { $('#tabE').classList.add('act'); $('#tabC').classList.remove('act'); $('#listaE').classList.remove('hidden'); $('#listaC').classList.add('hidden'); };
     $('#tabC').onclick = () => { $('#tabC').classList.add('act'); $('#tabE').classList.remove('act'); $('#listaC').classList.remove('hidden'); $('#listaE').classList.add('hidden'); };
     document.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anular(regs.find(r => r.id === b.dataset.anular)));
-    const rb = $('#rep'); if (rb) rb.onclick = () => despacho(fecha);
   },
 
   /* Pendientes y problemas */
   async pendientes() {
     const regs = (await DB.allRegs()).filter(r => r.estado !== 'enviado').sort((a,b) => a.creado < b.creado ? -1 : 1);
     const rech = regs.filter(r => r.estado === 'rechazado'), pend = regs.filter(r => r.estado === 'pendiente');
-    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
+    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
     V(`${cabecera('Pendientes')}
     <main>
       ${rech.length ? `<div class="card"><h2>Con problema (${rech.length})</h2>
@@ -786,8 +788,18 @@ const Vistas = {
 
   /* Cortadores */
   async cortadores() {
-    await listaAdmin('cortadores', 'Cortadores', 'Nuevo cortador', items => items.sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(c =>
-      `<div class="item tap ${c.activo?'':'anulado'}" data-id="${c.id}"><div class="t"><b>${esc(c.nombre)}</b><small>${c.id} · ${esc(nombreZona(c.zonaId))}${c.telefono ? ' · ' + esc(c.telefono) : ''}</small></div>${c.estado==='Pendiente'?'<span class="tag pend">pendiente</span>':''}${c.activo?'':'<span class="tag gris">inactivo</span>'}</div>`), formCortador, true);
+    S._ord = S._ord || 'nombre';
+    await listaAdmin('cortadores', 'Cortadores', 'Nuevo cortador', items => {
+      const k = S._ord;
+      const v = c => k === 'zona' ? nombreZona(c.zonaId) : k === 'estado' ? (c.estado === 'Pendiente' ? '0' : c.activo ? '1' : '2') : String(c[k] || '');
+      const filas = [...items].sort((a, b) => v(a).localeCompare(v(b), 'es', {numeric:true}));
+      const th = (key, t) => `<th data-ord="${key}">${t}${k === key ? ' ▾' : ''}</th>`;
+      return [`<table class="tb"><thead><tr>${th('id','N°')}${th('nombre','Nombre y apellido')}</tr></thead><tbody>
+        ${filas.map(c => `<tr data-id="${c.id}"><td style="width:72px">${esc(c.id)}</td><td><b>${esc(c.nombre)}</b>${c.estado === 'Pendiente' ? ' <span class="tag pend">pendiente</span>' : c.activo ? '' : ' <span class="tag gris">inactivo</span>'}</td></tr>`).join('')}
+      </tbody></table>`];
+    }, formCortador, true);
+    const enlazar = () => document.querySelectorAll('[data-ord]').forEach(t => t.onclick = e => { e.stopPropagation(); S._ord = t.dataset.ord; const q = $('#q')?.value; Vistas.cortadores().then(() => { if (q) { $('#q').value = q; $('#q').dispatchEvent(new Event('input')); } }); });
+    enlazar(); $('#q') && $('#q').addEventListener('input', () => setTimeout(enlazar));
   },
   async zonas() {
     await listaAdmin('zonas', 'Zonas', 'Nueva zona', items => items.filter(z => !z.eliminada).map(z =>
@@ -982,8 +994,8 @@ async function salir() {
 }
 
 async function anular(r) {
-  const conRep = (S.cat?.reportes || []).includes(r.fecha);
-  if (conRep && !puede('usuarios')) return toast('El reporte de este día ya se envió: solo un administrador puede eliminar.', 'err');
+  const conRep = ((await DB.get('pesajesReportados')) || []).includes(r.pesajeId) || (S.cat?.pesajesRep || []).includes(r.pesajeId) || (S.cat?.reportes || []).includes(r.fecha);
+  if (conRep && !puede('usuarios')) return toast('El reporte de este pesaje ya se guardó: solo un administrador puede eliminar.', 'err');
   const m = modal(`<h3>Eliminar pesada</h3><p class="muted">${esc(r.cortadorNombre)} · ${lb(r.libras)} · ${r.hora}</p>
     ${conRep ? '<div class="aviso amb">El reporte de este día ya fue enviado: quedará marcado como modificado.</div>' : ''}
     <label class="f">Motivo (opcional)</label>
@@ -1053,82 +1065,56 @@ function formDestino(x) {
     contacto:m.querySelector('#c').value, activo:x ? m.querySelector('#a').checked : true}, m);
 }
 
-/* ---------------- Reporte del día (tara y transportes) ---------------- */
-async function despacho(fecha) {
-  const pz = await DB.get('pesaje');
-  if (pz && pz.fecha === fecha) {
-    if (!await confirmar('Cerrar pesaje', 'Para enviar el reporte se cerrará tu pesaje en ' + pz.zonaNombre + '.', 'Cerrar y continuar', 'verde')) return;
-    await cerrarPesaje(true);
-  }
-  await contar();
-  if (S.pendientes) { await sincronizar(true); if (S.pendientes) return toast('Primero hay que enviar los datos pendientes (necesita señal).', 'err'); }
-  let p;
-  try { p = await apiSesion({action:'despacho', datos:{fecha, soloCalcular:true}}); if (!p.ok) throw new Error(p.error); }
-  catch(e) { return toast(e.message || 'El reporte necesita señal', 'err'); }
-  if (p.abiertos?.length) return modal(`<h3>Hay pesajes abiertos</h3><p class="muted">Deben cerrarse en su teléfono y sincronizar antes de enviar el reporte:</p>
-    ${p.abiertos.map(a => `<div class="item"><div class="t"><b>${esc(a)}</b></div></div>`).join('')}`);
-  const tr = [{libras:'', placa:'', licencia:'', destino:''}]; let tipo = '%', modo = null;
-  const dest = (S.cat?.destinos || []).filter(x => x.activo), trans = S.cat?.transportes || [];
-  const m = modal(`<h3>Reporte del día</h3><p class="muted">${fechaLarga(fecha)} · toda la finca · ${p.entregas} entregas</p>
-    ${p.previo ? `<div class="aviso amb">Ya se envió un reporte de este día con <b>${lb(p.previo.pesoReal)}</b> reales. ¿Qué quieres hacer?</div>
-      <div class="chips" style="margin:10px 0"><button class="chip" data-m="diferencia">Enviar solo la diferencia</button><button class="chip" data-m="reemplazar">Anular el anterior y enviar uno nuevo</button></div>` : ''}
-    <div class="kpis" style="grid-template-columns:1fr 1fr"><div class="kpi"><b id="pr">—</b><small>peso real</small></div><div class="kpi"><b id="tt">—</b><small>peso enviado</small></div></div>
-    <label class="f">Tara</label>
-    <div style="display:flex;gap:10px;align-items:center"><div class="chips" style="flex:0 0 auto"><button class="chip act" data-t="%">%</button><button class="chip" data-t="lb">lb</button></div>
-    <input class="i" id="tv" type="number" inputmode="decimal" step="0.1" min="0" value="0"></div>
-    <datalist id="pl">${trans.map(t => `<option value="${esc(t.placa)}">`).join('')}</datalist>
-    <label class="f">Transportes</label><div id="trs"></div>
-    <button class="btn sec chico" id="add">＋ Agregar transporte</button>
-    <p id="dif" class="aviso cafe" style="margin-top:12px"></p>
-    <div class="row"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Enviar reporte</button></div>`);
-  const q = s => m.querySelector(s);
-  const base = () => modo === 'diferencia' ? Math.round((p.total - p.previo.pesoReal) * 10) / 10 : p.total;
-  const calc = () => {
-    const b = base(), v = parseFloat(q('#tv').value) || 0;
-    const t = Math.ceil(Math.round((b + (tipo === '%' ? b * v / 100 : v)) * 1000) / 1000);
-    const d = Math.round((t - tr.reduce((a, x) => a + (parseFloat(x.libras) || 0), 0)) * 10) / 10;
-    q('#pr').textContent = lb(b); q('#tt').textContent = lb(t);
-    q('#dif').textContent = Math.abs(d) <= 0.5 ? '✓ Los transportes cuadran con el peso enviado' : d > 0 ? 'Falta asignar ' + lb(d) : 'Sobran ' + lb(-d);
-    return d;
-  };
-  const pintar = () => {
-    q('#trs').innerHTML = tr.map((x, i) => `<div class="card" style="padding:12px;margin-bottom:8px"><div class="row"><b>Transporte ${i+1}</b>${tr.length > 1 ? `<button class="link" style="flex:0" data-del="${i}">Quitar</button>` : ''}</div>
-      <input class="i" data-i="${i}" data-k="libras" type="number" inputmode="decimal" placeholder="Libras" value="${esc(x.libras)}" style="margin-top:6px">
-      <div class="row" style="margin-top:6px"><input class="i" data-i="${i}" data-k="placa" list="pl" placeholder="Placa" value="${esc(x.placa)}"><input class="i" data-i="${i}" data-k="licencia" placeholder="Licencia" value="${esc(x.licencia)}"></div>
-      <select class="i" data-i="${i}" data-k="destino" style="margin-top:6px"><option value="">Destino (opcional)</option>${dest.map(d => `<option ${x.destino === d.nombre ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select></div>`).join('');
-    q('#trs').querySelectorAll('input,select').forEach(el => el.oninput = () => {
-      tr[el.dataset.i][el.dataset.k] = el.value;
-      if (el.dataset.k === 'placa') { const t = trans.find(y => y.placa === el.value.trim().toUpperCase()); const li = q(`[data-i="${el.dataset.i}"][data-k="licencia"]`);
-        if (t && !li.value) { li.value = t.licencia; tr[el.dataset.i].licencia = t.licencia; } }
-      calc();
-    });
-    q('#trs').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { tr.splice(+b.dataset.del, 1); pintar(); });
-    calc();
-  };
-  m.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { modo = b.dataset.m; m.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('act', x === b)); calc(); });
-  m.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tipo = b.dataset.t; m.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('act', x === b)); calc(); });
-  q('#tv').oninput = calc;
-  q('#add').onclick = () => { tr.push({libras:'', placa:'', licencia:'', destino:''}); pintar(); };
-  q('#x').onclick = () => m.remove();
-  q('#o').onclick = async () => {
-    if (p.previo && !modo) return toast('Elige qué hacer con el reporte anterior', 'err');
-    if (base() <= 0) return toast('No hay libras nuevas desde el reporte anterior', 'err');
-    if (Math.abs(calc()) > 0.5) return toast('Los transportes deben sumar el peso enviado', 'err');
-    if (tr.some(x => !(parseFloat(x.libras) > 0))) return toast('Escribe las libras de cada transporte', 'err');
-    if (!await confirmar('Enviar reporte', 'Se guardará en la hoja y se enviará a los usuarios que reciben reportes.', 'Enviar', 'verde')) return;
-    q('#o').disabled = true;
-    try {
-      const r = await apiSesion({action:'despacho', datos:{fecha, modo, taraTipo:tipo, taraValor:parseFloat(q('#tv').value) || 0,
-        transportes: tr.map(x => ({libras:parseFloat(x.libras), placa:x.placa.trim().toUpperCase(), licencia:x.licencia.trim(), destino:x.destino}))}});
-      if (r.error === 'IDENTICO') throw new Error('Ese reporte ya fue enviado con los mismos datos.');
-      if (!r.ok) throw new Error(r.error === 'DECISION' ? 'Elige qué hacer con el reporte anterior' : r.error);
-      S.cat.reportes = [...new Set([...(S.cat.reportes || []), fecha])]; await DB.set('catalogos', S.cat);
-      m.remove(); toast('✓ Reporte enviado', 'ok');
-      modal(`<h3>Reporte enviado</h3><p class="muted">Correo: ${esc(r.enviado)}</p><pre style="white-space:pre-wrap;font:14px/1.45 system-ui;background:#f6f0e7;padding:12px;border-radius:10px">${esc(r.texto)}</pre>`);
-    } catch(e) { q('#o').disabled = false; toast(e.message || 'Sin conexión', 'err'); }
-  };
-  pintar();
+/* ---------------- Cierre de pesaje y reporte (funciona sin señal) ---------------- */
+async function cerrarYReportar() {
+  const p = await DB.get('pesaje'); if (!p) return;
+  if (!await confirmar('Cerrar pesaje', 'Ya no se podrán registrar pesadas en ' + p.zonaNombre + '. Después se arma el reporte.', 'Cerrar pesaje')) return;
+  await cerrarPesaje(true); await DB.set('reportePendiente', p);
+  reemplazar('reportePesaje'); sincronizar();
 }
+async function reducirFoto(file) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.72);
+}
+Vistas.reportePesaje = async () => {
+  const p = await DB.get('reportePendiente'); if (!p) return reemplazar('inicio');
+  const all = await DB.allRegs();
+  const anul = new Set(all.filter(r => r.tipo === 'ANULACION').map(r => r.anulaA));
+  const ps = all.filter(r => r.tipo === 'PESADA' && r.pesajeId === p.id && !anul.has(r.id));
+  const real = Math.round(ps.reduce((a, r) => a + r.libras, 0) * 10) / 10, nc = new Set(ps.map(r => r.cortadorId)).size;
+  let tipo = '%', foto = '';
+  V(`${cabecera('Reporte del pesaje', p.zonaNombre + ' · ' + fechaLarga(p.fecha), false)}
+  <main>
+    <div class="kpis"><div class="kpi"><b>${lb(real).replace(' lb','')}</b><small>peso real (lb)</small></div><div class="kpi"><b>${ps.length}</b><small>entregas</small></div><div class="kpi"><b>${nc}</b><small>cortadores</small></div></div>
+    <div class="card"><h2>1. Tara</h2>
+      <div style="display:flex;gap:10px;align-items:center"><div class="chips" style="flex:0 0 auto"><button class="chip act" data-t="%">%</button><button class="chip" data-t="lb">lb</button></div>
+      <input class="i" id="tv" type="number" inputmode="decimal" step="0.1" min="0" value="0"></div>
+      <div class="kpi" style="margin-top:12px"><b id="env" style="font-size:30px">—</b><small>peso enviado (con tara)</small></div></div>
+    <div class="card"><h2>2. Foto del talonario</h2>
+      <label class="btn sec" style="display:block;text-align:center">📷 Tomar foto<input type="file" accept="image/*" capture="environment" id="foto" hidden></label>
+      <img id="prev" alt="" style="width:100%;border-radius:12px;margin-top:10px;display:none"></div>
+    <button class="btn verde big" id="g">Guardar reporte</button>
+    <p class="muted center">Se guarda en el teléfono y se envía solo cuando haya señal.</p>
+  </main>`);
+  const env = () => { const v = parseFloat($('#tv').value) || 0; const t = Math.ceil(Math.round((real + (tipo === '%' ? real * v / 100 : v)) * 1000) / 1000); $('#env').textContent = lb(t); return {t, v}; };
+  document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tipo = b.dataset.t; document.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('act', x === b)); env(); });
+  $('#tv').oninput = env; env();
+  $('#foto').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+    try { foto = await reducirFoto(f); $('#prev').src = foto; $('#prev').style.display = 'block'; } catch(err) { toast('No se pudo leer la foto', 'err'); } };
+  $('#g').onclick = async () => {
+    const {t, v} = env();
+    if (!foto && !await confirmar('Sin foto', '¿Guardar el reporte sin la foto del talonario?', 'Guardar sin foto', 'verde')) return;
+    const r = regBase('REPORTE', {fecha:p.fecha, pesajeId:p.id, zonaId:p.zonaId, zonaNombre:p.zonaNombre, pesoReal:real, entregas:ps.length, cortadores:nc,
+      taraTipo:tipo, taraValor:v, taraLb:Math.round((t - real) * 10) / 10, pesoEnviado:t, foto});
+    await DB.putReg(r);
+    const lista = (await DB.get('pesajesReportados')) || []; lista.push(p.id); await DB.set('pesajesReportados', lista.slice(-200));
+    await DB.set('reportePendiente', null);
+    toast('✓ Reporte guardado', 'ok'); reemplazar('inicio'); sincronizar();
+  };
+};
 
 /* ---------------- Cálculos locales ---------------- */
 function totalesLocales(regs) {

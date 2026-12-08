@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.2.0';
+var VERSION = '1.3.0';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -39,6 +39,8 @@ var HOJAS = {
   Pesajes:    ['ID', 'Fecha', 'Zona ID', 'Zona', 'Pesador', 'Dispositivo', 'Abierto', 'Cerrado', 'Estado'],
   Destinos:   ['ID', 'Nombre', 'Tipo', 'Contacto', 'Activo'],
   Transportes:['Placa', 'Licencia', 'Último uso'],
+  Reportes:   ['ID', 'Fecha', 'Pesaje', 'Zona', 'Pesador', 'Dispositivo', 'Peso real (lb)', 'Entregas', 'Cortadores', 'Tara', 'Tara (lb)',
+               'Peso enviado (lb)', 'Foto', 'Lectura IA', 'Estado', 'Recibido', 'Observación'],
   Usuarios:   ['ID', 'Nombre', 'Usuario', 'Permisos', 'Activo', 'Recibe reportes', 'Correo',
                'Telegram chat ID', 'Creado', 'Último acceso', 'Clave (cifrada)', 'Sal'],
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
@@ -178,6 +180,8 @@ function doPost(e) {
     if (a === 'ping') return json({ ok: true, version: VERSION });
     if (a === 'login') return json(apiLogin(req));
 
+    var ESCRITURA = { guardarCortador: 1, guardarZona: 1, eliminarZona: 1, guardarDestino: 1, aprobarCortador: 1, guardarConfig: 1, nuevaTarifa: 1, despacho: 1 };
+    if (ESCRITURA[a]) borrarCache();
     var user = validarSesion(req.token);
     if (!user) return json({ ok: false, error: 'SESION', mensaje: 'Sesión vencida. Vuelve a entrar.' });
 
@@ -281,10 +285,11 @@ function apiSync(user, req) {
       var sh = hoja('Registros');
       var existentes = {};
       var anulados = {};
+      var pesajeDe = {};
       if (sh.getLastRow() > 1) {
-        var datos = sh.getRange(2, 1, sh.getLastRow() - 1, 10).getValues();
+        var datos = sh.getRange(2, 1, sh.getLastRow() - 1, 17).getValues();
         datos.forEach(function (f) {
-          existentes[f[0]] = f[3];
+          existentes[f[0]] = f[3]; pesajeDe[f[0]] = f[16];
           if (f[3] === 'ANULACION' && f[9]) anulados[f[9]] = true;
         });
       }
@@ -292,6 +297,7 @@ function apiSync(user, req) {
       var zonas = indexar(leerZonas(), 'id');
       var max = Number(leerConfig().libras_max || 300);
       var conReporte = fechasConReporte();
+      var repPesaje = pesajesConReporte();
       var esAdmin = user.permisos.indexOf('usuarios') >= 0;
       var nuevas = [];
       var ahora = new Date();
@@ -303,9 +309,11 @@ function apiSync(user, req) {
           resultado.aceptados.push(r.id); return;
         }
         if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); resultado.aceptados.push(r.id); return; }
+        if (r.tipo === 'REPORTE') { guardarReportePesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (existentes[r.id]) { resultado.aceptados.push(r.id); return; }   // ya estaba: no duplicar
         var err = validarRegistro(r, cortadores, zonas, max, existentes, anulados);
-        if (!err && r.tipo === 'ANULACION' && conReporte[r.fecha] && !esAdmin) err = 'El reporte de ese día ya fue enviado: solo un administrador puede eliminar';
+        var yaRep = r.tipo === 'ANULACION' && (conReporte[r.fecha] || repPesaje[pesajeDe[r.anulaA]]);
+        if (!err && yaRep && !esAdmin) err = 'El reporte de ese pesaje ya fue enviado: solo un administrador puede eliminar';
         if (err) { resultado.rechazados.push({ id: r.id, motivo: err }); return; }
         var c = cortadores[r.cortadorId] || {};
         var z = zonas[r.zonaId] || {};
@@ -317,7 +325,7 @@ function apiSync(user, req) {
           r.anulaA || '', r.motivo || '', user.id, user.nombre, String(r.dispositivo || ''),
           String(r.creado || ''), ahora, String(r.pesajeId || '')
         ]);
-        if (r.tipo === 'ANULACION' && conReporte[r.fecha]) marcarReporteModificado(r.fecha, user.nombre);
+        if (yaRep) { marcarReporteModificado(r.fecha, user.nombre); marcarReportePesaje(pesajeDe[r.anulaA], user.nombre); }
         existentes[r.id] = r.tipo;
         if (r.tipo === 'ANULACION') anulados[r.anulaA] = true;
         resultado.aceptados.push(r.id);
@@ -387,12 +395,12 @@ function apiResumen(fechaTxt) {
 function registrosNetos() {
   var sh = hoja('Registros');
   if (sh.getLastRow() < 2) return [];
-  var d = sh.getRange(2, 1, sh.getLastRow() - 1, 13).getValues();
+  var d = sh.getRange(2, 1, sh.getLastRow() - 1, 17).getValues();
   var anuladas = {};
   d.forEach(function (f) { if (f[3] === 'ANULACION') anuladas[f[9]] = true; });
   return d.filter(function (f) { return f[3] === 'PESADA' && !anuladas[f[0]]; })
     .map(function (f) {
-      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zona: f[7], libras: Number(f[8]), usuario: f[12] };
+      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zona: f[7], libras: Number(f[8]), usuario: f[12], pesaje: f[16] };
     });
 }
 
@@ -641,6 +649,7 @@ function crearCortadorDesdeApp(user, r) {
   var estado = user.permisos.indexOf('cortadores') >= 0 ? 'Aprobado' : 'Pendiente';
   hoja('Cortadores').appendRow([r.cortadorId, String(r.cortadorNombre || '').trim(), String(r.telefono || ''), r.zonaId || '', 'Sí', '',
     new Date(), String(r.dui || ''), estado, user.nombre]);
+  borrarCache();
   bitacora(user.usuario, 'Cortador desde la app', r.cortadorId + ' ' + r.cortadorNombre + ' (' + estado + ')');
   return { id: r.cortadorId, nombre: r.cortadorNombre };
 }
@@ -704,9 +713,86 @@ function guardarTransportes(tr) {
 }
 
 function catalogo(user) {
-  var conRep = fechasConReporte();
-  return { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()), user: publicoUsuario(user),
-    destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(conRep) };
+  var cache = CacheService.getScriptCache(), raw = cache.get('catalogo'), c;
+  if (raw) c = JSON.parse(raw);
+  else {
+    c = { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()),
+      destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()) };
+    try { cache.put('catalogo', JSON.stringify(c), 300); } catch (e) {}
+  }
+  c.user = publicoUsuario(user);
+  return c;
+}
+
+function borrarCache() { CacheService.getScriptCache().remove('catalogo'); }
+
+// ── Reporte por pesaje (llega desde el teléfono, hecho sin señal) ──
+function pesajesConReporte() {
+  var o = {};
+  filasDe('Reportes', 15).forEach(function (f) { if (f[14] !== 'Anulado') o[f[2]] = true; });
+  return o;
+}
+
+function marcarReportePesaje(pesajeId, quien) {
+  if (!pesajeId) return;
+  var sh = hoja('Reportes');
+  if (sh.getLastRow() < 2) return;
+  sh.getRange(2, 3, sh.getLastRow() - 1, 1).getValues().forEach(function (f, k) {
+    if (f[0] === pesajeId) sh.getRange(k + 2, 17).setValue('Modificado: pesada eliminada por ' + quien);
+  });
+}
+
+function guardarReportePesaje(user, r) {
+  var sh = hoja('Reportes');
+  if (sh.getLastRow() > 1 && sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().some(function (f) { return f[0] === r.id; })) return;
+  var real = r1(registrosNetos().filter(function (g) { return g.pesaje === r.pesajeId; }).reduce(function (a, g) { return a + g.libras; }, 0));
+  var obs = Math.abs(real - Number(r.pesoReal)) > 0.05 ? 'El teléfono reportó ' + r.pesoReal + ' lb; en la hoja hay ' + real + ' lb' : '';
+  var url = '';
+  if (r.foto) { try { url = guardarFoto(r); } catch (e) { obs += (obs ? ' · ' : '') + 'Foto no guardada: ' + e.message; } }
+  sh.appendRow([r.id, parseFecha(r.fecha), r.pesajeId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), Number(r.pesoReal),
+    Number(r.entregas || 0), Number(r.cortadores || 0), r.taraTipo === 'lb' ? r.taraValor + ' lb' : r.taraValor + '%', Number(r.taraLb),
+    Number(r.pesoEnviado), url, url ? 'Pendiente' : '', 'Recibido', new Date(), obs]);
+  borrarCache();
+  bitacora(user.usuario, 'Reporte de pesaje', r.zonaNombre + ' · ' + r.pesoEnviado + ' lb');
+  intentarResumenDia(r.fecha);
+}
+
+function guardarFoto(r) {
+  var padre = DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId()).getParents().next();
+  var it = padre.getFoldersByName('Envíos');
+  var carpeta = it.hasNext() ? it.next() : padre.createFolder('Envíos');
+  var blob = Utilities.newBlob(Utilities.base64Decode(String(r.foto).split(',')[1]), 'image/jpeg',
+    'Envio_' + r.fecha + '_' + String(r.zonaNombre || '').replace(/\s+/g, '-') + '_' + String(r.hora || '').replace(':', '') + '.jpg');
+  return carpeta.createFile(blob).getUrl();
+}
+
+/** Cuando todos los pesajes del día están cerrados y reportados, envía el resumen del día. */
+function intentarResumenDia(fecha) {
+  var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha; });
+  if (!pes.length || pes.some(function (f) { return f[8] !== 'Cerrado'; })) return;
+  var reps = filasDe('Reportes', 17).filter(function (f) { return fmt(f[1]) === fecha && f[14] !== 'Anulado'; });
+  var con = {}; reps.forEach(function (f) { con[f[2]] = 1; });
+  if (pes.some(function (f) { return !con[f[0]]; })) return;
+  var p = PropertiesService.getScriptProperties(), k = 'resumen_' + fecha, antes = Number(p.getProperty(k) || 0);
+  if (antes >= reps.length) return;
+  var porZona = {}, porPesador = {};
+  registrosNetos().filter(function (g) { return g.fecha === fecha; }).forEach(function (g) {
+    porZona[g.zona] = (porZona[g.zona] || 0) + g.libras; porPesador[g.usuario] = (porPesador[g.usuario] || 0) + g.libras;
+  });
+  var lineas = function (o) { return Object.keys(o).map(function (x) { return '  ' + x + ': ' + r1(o[x]) + ' lb'; }).join('\n') || '  —'; };
+  var real = r1(reps.reduce(function (a, f) { return a + Number(f[6]); }, 0)), env = reps.reduce(function (a, f) { return a + Number(f[11]); }, 0);
+  var cfg = leerConfig();
+  var txt = cfg.finca_nombre + '\nResumen del día · ' + fechaTexto(fecha) + (antes ? ' (actualizado)' : '') + '\n\nPesajes:\n' +
+    reps.map(function (f) { return '  • ' + f[3] + ' · ' + f[4] + ': real ' + f[6] + ' lb · tara ' + f[9] + ' · enviado ' + f[11] + ' lb' + (f[16] ? ' (' + f[16] + ')' : ''); }).join('\n') +
+    '\n\nPESO REAL: ' + real + ' lb\nPESO ENVIADO: ' + env + ' lb\n\nTotal por zona:\n' + lineas(porZona) + '\n\nPesador:\n' + lineas(porPesador) +
+    '\n\nFotos de envío:\n' + (reps.filter(function (f) { return f[12]; }).map(function (f) { return '  ' + f[3] + ': ' + f[12]; }).join('\n') || '  —');
+  var correos = leerUsuarios().filter(function (u) { return u.activo && u.recibeReportes && u.correo; }).map(function (u) { return u.correo; });
+  if (correos.length) {
+    try { MailApp.sendEmail(correos.join(','), 'Resumen del día ' + fechaTexto(fecha) + ' · ' + cfg.finca_nombre, txt); }
+    catch (e) { bitacora('Sistema', 'Error correo resumen', e.message); }
+  }
+  p.setProperty(k, String(reps.length));
+  bitacora('Sistema', 'Resumen del día', fecha + ' · ' + reps.length + ' pesaje(s) · ' + env + ' lb enviadas');
 }
 
 /** Crea hojas y columnas nuevas al actualizar la versión (sin tocar datos). */
