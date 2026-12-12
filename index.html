@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -525,10 +525,10 @@ const Vistas = {
         <div style="height:14px"></div>
         <button class="btn verde" id="b1">Conectar</button>
       </div>
-      <div class="card">
+      ${/demo/.test(location.search) ? `<div class="card">
         <p class="muted" style="margin-top:0">¿Solo quieres probar cómo funciona?</p>
         <button class="btn sec" id="b2">Probar en modo demostración</button>
-      </div>
+      </div>` : ''}
       <p class="center muted">Versión ${VERSION}</p>
     </main>`);
     const guardarDev = async () => {
@@ -546,7 +546,7 @@ const Vistas = {
         toast('Conectado ✓', 'ok'); reemplazar('login');
       } catch(e) { toast('No se pudo conectar. Revisa el enlace y la señal.', 'err'); $('#b1').disabled = false; $('#b1').textContent = 'Conectar'; }
     };
-    $('#b2').onclick = async () => { S.demo = true; await guardarDev(); await DB.set('demo', true); iniciarDemoBar(); reemplazar('login'); };
+    if ($('#b2')) $('#b2').onclick = async () => { S.demo = true; await guardarDev(); await DB.set('demo', true); iniciarDemoBar(); reemplazar('login'); };
   },
 
   /* Entrar */
