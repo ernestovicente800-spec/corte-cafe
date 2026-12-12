@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.4.1';
+var VERSION = '1.4.2';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -201,6 +201,7 @@ function doPost(e) {
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiEstadoPeriodo(req.datos || {}); }));
       case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'pdfDatos':         return json(conAlguno(user, d_avance(req) ? ['periodos'] : ['periodos', 'pagos'], function () { return apiPdfDatos(req.datos || {}); }));
       case 'pdfPlanilla':      return json(conPermiso(user, 'periodos', function () { return apiPdfPlanilla(req.datos || {}); }));
       case 'planilla':         return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiPlanilla(req.datos || {}); }));
       case 'logout':           cerrarSesion(req.token); return json({ ok: true });
@@ -877,6 +878,25 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
   var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName((avance ? 'Avance_' : 'Planilla_') + inicio + '_al_' + corte + '.pdf'));
   archivo.setTrashed(true);
   return pdf;
+}
+
+function d_avance(req) { return !!(req.datos && req.datos.avance); }
+
+/** Devuelve el PDF en base64 para descargarlo desde la app (sin pedir cuenta de Google). */
+function apiPdfDatos(d) {
+  var blob, nombre;
+  if (d.avance) {
+    var r = apiPdfPlanilla(d); if (!r.ok) return r;
+    blob = DriveApp.getFileById(r.url.match(/\/d\/([^\/]+)/)[1]).getBlob();
+  } else {
+    var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
+    if (!per) return { ok: false, error: 'Periodo no encontrado.' };
+    var url = per[7];
+    if (!url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
+    blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
+  }
+  nombre = blob.getName() || 'Planilla.pdf';
+  return { ok: true, nombre: nombre, datos: Utilities.base64Encode(blob.getBytes()) };
 }
 
 function apiPdfPlanilla(d) {

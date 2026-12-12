@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -1187,13 +1187,13 @@ Vistas.planillaDetalle = async (id) => {
   <main>
     ${sinRed ? '<div class="aviso amb">Sin señal: los pagos se guardan en el teléfono y se envían después.</div>' : ''}
     <div class="kpis"><div class="kpi"><b>${usd(total)}</b><small>total</small></div><div class="kpi"><b>${usd(pagado)}</b><small>pagado</small></div><div class="kpi"><b>${usd(total - pagado)}</b><small>pendiente</small></div></div>
-    ${r.periodo.pdf ? `<a class="btn sec" style="text-align:center;text-decoration:none" href="${esc(r.periodo.pdf)}" target="_blank" rel="noopener">📄 Ver planilla en PDF</a>` : !sinRed && puede('periodos') ? '<button class="btn sec" id="gpdf">📄 Generar PDF de la planilla</button>' : ''}
+    ${r.periodo.pdf || puede('periodos') ? '<button class="btn sec" id="gpdf">📄 Descargar planilla en PDF</button>' : ''}
     <div class="card" style="padding:4px 10px"><table class="tb"><thead><tr><th>N°</th><th>Nombre</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>
       ${filas.map(f => `<tr><td>${f.n}</td><td><b>${esc(f.nombre)}</b><br><small class="muted">${lb(f.libras)}</small></td><td style="text-align:right;white-space:nowrap">${usd(f.monto)}</td>
         <td style="text-align:right">${f.pagado ? `<span class="tag ok">✓ pagado</span>` : f.local ? '<span class="tag pend">✓ por enviar</span>' : puede('pagos') ? `<button class="btn verde chico" data-pg="${esc(f.cortadorId)}">Pagar</button>` : '<span class="tag gris">pendiente</span>'}</td></tr>`).join('')}
     </tbody></table></div>
   </main>`);
-  const gp = $('#gpdf'); if (gp) gp.onclick = () => pedirPDF(gp, {periodoId:id}, true);
+  const gp = $('#gpdf'); if (gp) gp.onclick = () => pedirPDF(gp, {periodoId:id}, 'pdf_' + id);
   document.querySelectorAll('[data-pg]').forEach(b => b.onclick = async () => {
     const f = filas.find(x => x.cortadorId === b.dataset.pg);
     if (!await confirmar('Pagar a ' + f.nombre, 'Confirma que entregaste ' + usd(f.monto) + ' (' + lb(f.libras) + ').', 'Sí, pagado', 'verde')) return;
@@ -1203,13 +1203,18 @@ Vistas.planillaDetalle = async (id) => {
   });
 };
 
-async function pedirPDF(btn, datos, recargar) {
-  const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Generando PDF… (puede tardar)';
-  try {
-    const r = await apiSesion({action:'pdfPlanilla', datos}); if (!r.ok) throw new Error(r.error);
-    modal(`<h3>PDF listo</h3><p class="muted">Quedó guardado en Drive → Planillas PDF.</p><a class="btn verde" style="display:block;text-align:center;text-decoration:none" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir PDF</a>`);
-    if (recargar) render();
-  } catch(e) { toast(e.message || 'Sin conexión', 'err'); }
+async function pedirPDF(btn, datos, clave) {
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Preparando PDF… (puede tardar)';
+  let r = null;
+  try { r = await apiSesion({action:'pdfDatos', datos}); if (!r.ok) throw new Error(r.error); if (clave) await DB.set(clave, {nombre:r.nombre, datos:r.datos}); }
+  catch(e) { r = clave ? await DB.get(clave) : null; if (!r) toast(e.message && !/fetch|conexi/i.test(e.message) ? e.message : 'Sin señal y el PDF no está guardado en el teléfono', 'err'); }
+  if (r) {
+    const bytes = Uint8Array.from(atob(r.datos), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
+    const a = document.createElement('a'); a.href = url; a.download = r.nombre; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast('PDF descargado: ábrelo desde la notificación o Descargas para imprimir', 'ok');
+  }
   btn.disabled = false; btn.textContent = txt;
 }
 
