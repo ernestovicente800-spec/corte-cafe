@@ -1,5 +1,5 @@
 // Service worker: guarda la app en el teléfono para abrirla sin señal.
-const CACHE = 'corte-cafe-v1.4.0';
+const CACHE = 'corte-cafe-v1.4.1';
 const ARCHIVOS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './fondo.jpg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));

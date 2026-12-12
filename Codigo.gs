@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.4.0';
+var VERSION = '1.4.1';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -201,6 +201,7 @@ function doPost(e) {
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiEstadoPeriodo(req.datos || {}); }));
       case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'pdfPlanilla':      return json(conPermiso(user, 'periodos', function () { return apiPdfPlanilla(req.datos || {}); }));
       case 'planilla':         return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiPlanilla(req.datos || {}); }));
       case 'logout':           cerrarSesion(req.token); return json({ ok: true });
       default:                 return json({ ok: false, error: 'Acción desconocida' });
@@ -740,8 +741,8 @@ function r2(n) { return Math.round(Number(n || 0) * 100) / 100; }
 
 function sumarDia(txt, n) { var d = parseFecha(txt); d.setDate(d.getDate() + n); return fmt(d); }
 
-function calcularPlanilla(inicio, corte) {
-  var tar = leerTarifas(), netos = registrosNetos().filter(function (g) { return !g.periodo && g.fecha <= corte; });
+function calcularPlanilla(inicio, corte, perId) {
+  var tar = leerTarifas(), netos = registrosNetos().filter(function (g) { return perId ? g.periodo === perId : !g.periodo && g.fecha <= corte; });
   var dias = []; for (var f = inicio; f <= corte; f = sumarDia(f, 1)) dias.push(f);
   var porC = {}, porZona = {}, libras = 0, monto = 0, ajuste = 0;
   netos.forEach(function (g) {
@@ -836,11 +837,12 @@ function carpetaHija(nombre) {
   return it.hasNext() ? it.next() : padre.createFolder(nombre);
 }
 
-function generarPlanillaPDF(perId, inicio, corte, calc) {
+function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
   var cfg = leerConfig(), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
   var doc = DocumentApp.create('Planilla ' + perId);
   var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(30).setMarginBottom(30).setMarginLeft(30).setMarginRight(30);
-  body.getParagraphs()[0].setText(cfg.finca_nombre).setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  var p0 = body.getParagraphs()[0]; p0.setText(cfg.finca_nombre); p0.setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  if (avance) body.appendParagraph('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm')).editAsText().setBold(true).setForegroundColor('#b8392b');
   var tars = {}; leerTarifas().forEach(function (t) { var x = fmt(t.desde); if (x <= corte) tars[x] = t.tarifa; });
   body.appendParagraph('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' +
     tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId);
@@ -864,7 +866,7 @@ function generarPlanillaPDF(perId, inicio, corte, calc) {
     t.getRow(data.length - 1).getCell(c).editAsText().setBold(true);
   }
   for (var r = 1; r < data.length - 1; r++) t.getRow(r).setMinimumHeight(26);
-  if (conAj) body.appendParagraph('* Ajuste: libras de días anteriores que llegaron después del cierre del periodo anterior.').setFontSize(8);
+  if (conAj) body.appendParagraph('* Ajuste: libras de días anteriores que llegaron después del cierre del periodo anterior.').editAsText().setFontSize(8);
   body.appendParagraph('\n\nPagado por: ______________________________          Revisado por: ______________________________');
   body.appendPageBreak();
   body.appendParagraph('Resumen por zona').setHeading(DocumentApp.ParagraphHeading.HEADING3);
@@ -872,9 +874,29 @@ function generarPlanillaPDF(perId, inicio, corte, calc) {
     .setAttributes(st);
   doc.saveAndClose();
   var archivo = DriveApp.getFileById(doc.getId());
-  var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName('Planilla_' + inicio + '_al_' + corte + '.pdf'));
+  var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName((avance ? 'Avance_' : 'Planilla_') + inicio + '_al_' + corte + '.pdf'));
   archivo.setTrashed(true);
   return pdf;
+}
+
+function apiPdfPlanilla(d) {
+  if (d.avance) {
+    var per = periodoAbierto(); if (!per) return { ok: false, error: 'No hay periodo abierto.' };
+    var ini = fmt(per.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy;
+    return { ok: true, url: generarPlanillaPDF(per.id, ini, corte, calcularPlanilla(ini, corte), true).getUrl() };
+  }
+  var ps = hoja('Periodos'), filas = ps.getRange(2, 1, ps.getLastRow() - 1, 8).getValues();
+  for (var k = 0; k < filas.length; k++) {
+    var f = filas[k];
+    if (f[0] !== d.periodoId) continue;
+    if (f[3] !== 'Cerrado') return { ok: false, error: 'El periodo no está cerrado.' };
+    var i = fmt(f[1]), c = fmt(f[2]);
+    var url = generarPlanillaPDF(f[0], i, c, calcularPlanilla(i, c, f[0])).getUrl();
+    ps.getRange(k + 2, 8).setValue(url);
+    return { ok: true, url: url };
+  }
+  return { ok: false, error: 'Periodo no encontrado.' };
 }
 
 function apiPlanilla(d) {
