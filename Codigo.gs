@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.5.0';
+var VERSION = '1.5.1';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -202,6 +202,7 @@ function doPost(e) {
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiEstadoPeriodo(req.datos || {}); }));
       case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'telegramPlanilla': return json(conPermiso(user, 'periodos', function () { return apiTelegramPlanilla(req.datos || {}); }));
       case 'pdfDatos':         return json(conAlguno(user, d_avance(req) ? ['periodos'] : ['periodos', 'pagos'], function () { return apiPdfDatos(req.datos || {}); }));
       case 'pdfPlanilla':      return json(conPermiso(user, 'periodos', function () { return apiPdfPlanilla(req.datos || {}); }));
       case 'planilla':         return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiPlanilla(req.datos || {}); }));
@@ -819,6 +820,7 @@ function apiCerrarPeriodo(user, d) {
     try { var pdf = generarPlanillaPDF(per.id, per.inicio, corte, calc); url = pdf.getUrl(); blob = pdf.getBlob(); ps.getRange(fila, 8).setValue(url); }
     catch (e) { bitacora('Sistema', 'Error PDF', e.message); }
     var cfg = leerConfig();
+    if (blob) { try { enviarTelegramPdf(blob, captionPlanilla(per.id, per.inicio, corte, calc.filas.length, calc.libras, calc.monto)); } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); } }
     var correos = leerUsuarios().filter(function (u) { return u.activo && u.recibeReportes && u.correo; }).map(function (u) { return u.correo; });
     if (correos.length) {
       try {
@@ -941,6 +943,14 @@ function guardarPago(user, r) {
       sh.getRange(k + 2, 7, 1, 2).setValues([['Sí', 0]]);
       hoja('Pagos').appendRow([r.id, r.periodoId, r.cortadorId, filas[k][3], Number(filas[k][5]), new Date(r.creado || new Date()), user.nombre, '']);
       bitacora(user.usuario, 'Pago', r.periodoId + ' · ' + filas[k][3] + ' · $' + filas[k][5]);
+      filas[k][6] = 'Sí';
+      var delPer = filas.filter(function (f) { return f[0] === r.periodoId; });
+      var pp = PropertiesService.getScriptProperties();
+      if (delPer.every(function (f) { return f[6] === 'Sí'; }) && !pp.getProperty('pagada_' + r.periodoId)) {
+        var tot = delPer.reduce(function (a, f) { return a + Number(f[5]); }, 0);
+        try { enviarTelegram('✅ <b>Planilla ' + r.periodoId + ' pagada completa:</b> $' + tot.toFixed(2) + ' a ' + delPer.length + ' cortadores.'); pp.setProperty('pagada_' + r.periodoId, '1'); }
+        catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
+      }
       return;
     }
   }
@@ -992,15 +1002,46 @@ function enviarTelegram(texto) {
   return true;
 }
 
+function captionPlanilla(id, ini, fin, n, libras, monto) {
+  return '<b>Planilla ' + id + '</b> · ' + fechaTexto(ini) + ' al ' + fechaTexto(fin) + '\n' + n + ' cortadores · ' + numT(libras) + ' lb\n<b>Total a pagar: $' + Number(monto).toFixed(2) + '</b>';
+}
+
+function enviarTelegramPdf(blob, caption) {
+  var p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN'), chat = p.getProperty('TELEGRAM_CHAT');
+  if (!tok || !chat) return false;
+  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendDocument',
+    { method: 'post', payload: { chat_id: chat, caption: caption, parse_mode: 'HTML', document: blob }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Telegram ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
+  return true;
+}
+
+function apiTelegramPlanilla(d) {
+  var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
+  if (!per || per[3] !== 'Cerrado') return { ok: false, error: 'La planilla no está cerrada.' };
+  var url = per[7];
+  if (!url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
+  var blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
+  if (!enviarTelegram && !blob) return { ok: false, error: 'Sin PDF.' };
+  if (!enviarTelegramPdf(blob, captionPlanilla(per[0], fmt(per[1]), fmt(per[2]), filasDe('Planilla', 1).filter(function (f) { return f[0] === per[0]; }).length, Number(per[5]), Number(per[6]))))
+    return { ok: false, error: 'Telegram no está vinculado.' };
+  return { ok: true };
+}
+
 /** Menú: busca el grupo donde está el bot y lo deja vinculado. */
 function vincularTelegram() {
   var ui = SpreadsheetApp.getUi(), p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN');
   if (!tok) { ui.alert('Falta la clave del bot. Agrega la propiedad TELEGRAM_TOKEN en Apps Script → Configuración del proyecto → Propiedades de la secuencia de comandos.'); return; }
   var r = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/getUpdates', { muteHttpExceptions: true }).getContentText());
   if (!r.ok) { ui.alert('La clave del bot no es válida.'); return; }
-  var grupos = (r.result || []).map(function (u) { var m = u.message || u.my_chat_member || {}; return m.chat; })
-    .filter(function (c) { return c && (c.type === 'group' || c.type === 'supergroup'); });
-  if (!grupos.length) { ui.alert('No encontré el grupo. Agrega el bot al grupo, escribe un mensaje en el grupo y vuelve a intentar.'); return; }
+  var todos = (r.result || []).map(function (u) { var m = u.message || u.edited_message || u.channel_post || u.my_chat_member || u.chat_member || {}; return m.chat; }).filter(Boolean);
+  var grupos = todos.filter(function (c) { return c.type === 'group' || c.type === 'supergroup' || c.type === 'channel'; });
+  if (!grupos.length) {
+    var bot = (JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/getMe', { muteHttpExceptions: true }).getContentText()).result || {}).username;
+    ui.alert('No encontré el grupo. El bot @' + bot + ' recibió ' + (r.result || []).length + ' mensaje(s)' +
+      (todos.length ? ', solo de chats tipo: ' + todos.map(function (c) { return c.type; }).join(', ') : '') +
+      '.\n\nEn el grupo escribe exactamente: /start@' + bot + '\nLuego vuelve a usar esta opción.');
+    return;
+  }
   var g = grupos[grupos.length - 1];
   p.setProperty('TELEGRAM_CHAT', String(g.id));
   enviarTelegram('✅ Grupo vinculado. Aquí llegará el reporte del día de <b>' + htmlT(leerConfig().finca_nombre) + '</b>.');

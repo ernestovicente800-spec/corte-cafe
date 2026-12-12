@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -1206,12 +1206,16 @@ Vistas.planillaDetalle = async (id) => {
     ${sinRed ? '<div class="aviso amb">Sin señal: los pagos se guardan en el teléfono y se envían después.</div>' : ''}
     <div class="kpis"><div class="kpi"><b>${usd(total)}</b><small>total</small></div><div class="kpi"><b>${usd(pagado)}</b><small>pagado</small></div><div class="kpi"><b>${usd(total - pagado)}</b><small>pendiente</small></div></div>
     ${r.periodo.pdf || puede('periodos') ? '<button class="btn sec" id="gpdf">📄 Descargar planilla en PDF</button>' : ''}
+    ${!sinRed && puede('periodos') ? '<button class="btn sec" id="tg">📨 Enviar planilla a Telegram</button>' : ''}
     <div class="card" style="padding:4px 10px"><table class="tb"><thead><tr><th>N°</th><th>Nombre</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>
       ${filas.map(f => `<tr><td>${f.n}</td><td><b>${esc(f.nombre)}</b><br><small class="muted">${lb(f.libras)}</small></td><td style="text-align:right;white-space:nowrap">${usd(f.monto)}</td>
         <td style="text-align:right">${f.pagado ? `<span class="tag ok">✓ pagado</span>` : f.local ? '<span class="tag pend">✓ por enviar</span>' : puede('pagos') ? `<button class="btn verde chico" data-pg="${esc(f.cortadorId)}">Pagar</button>` : '<span class="tag gris">pendiente</span>'}</td></tr>`).join('')}
     </tbody></table></div>
   </main>`);
   const gp = $('#gpdf'); if (gp) gp.onclick = () => pedirPDF(gp, {periodoId:id}, 'pdf_' + id);
+  const tg = $('#tg'); if (tg) tg.onclick = async () => { tg.disabled = true; tg.textContent = 'Enviando…';
+    try { const x = await apiSesion({action:'telegramPlanilla', datos:{periodoId:id}}); if (!x.ok) throw new Error(x.error); toast('✓ Planilla enviada a Telegram', 'ok'); }
+    catch(e) { toast(e.message || 'Sin conexión', 'err'); } tg.disabled = false; tg.textContent = '📨 Enviar planilla a Telegram'; };
   document.querySelectorAll('[data-pg]').forEach(b => b.onclick = async () => {
     const f = filas.find(x => x.cortadorId === b.dataset.pg);
     if (!await confirmar('Pagar a ' + f.nombre, 'Confirma que entregaste ' + usd(f.monto) + ' (' + lb(f.libras) + ').', 'Sí, pagado', 'verde')) return;
