@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.4.2';
+var VERSION = '1.5.0';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -40,7 +40,7 @@ var HOJAS = {
   Destinos:   ['ID', 'Nombre', 'Tipo', 'Contacto', 'Activo'],
   Transportes:['Placa', 'Licencia', 'Último uso'],
   Reportes:   ['ID', 'Fecha', 'Pesaje', 'Zona', 'Pesador', 'Dispositivo', 'Peso real (lb)', 'Entregas', 'Cortadores', 'Tara', 'Tara (lb)',
-               'Peso enviado (lb)', 'Foto', 'Lectura IA', 'Estado', 'Recibido', 'Observación'],
+               'Peso enviado (lb)', 'Foto', 'Lectura IA', 'Estado', 'Recibido', 'Observación', 'Destinos'],
   Usuarios:   ['ID', 'Nombre', 'Usuario', 'Permisos', 'Activo', 'Recibe reportes', 'Correo',
                'Telegram chat ID', 'Creado', 'Último acceso', 'Clave (cifrada)', 'Sal'],
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
@@ -65,6 +65,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('☕ Corte de Café')
     .addItem('Configurar sistema', 'configurarSistema')
     .addItem('Restablecer clave de un usuario', 'restablecerClaveMenu')
+    .addItem('Vincular grupo de Telegram', 'vincularTelegram')
     .addSeparator()
     .addItem('Acerca de', 'acercaDe')
     .addToUi();
@@ -843,10 +844,10 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
   var doc = DocumentApp.create('Planilla ' + perId);
   var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(30).setMarginBottom(30).setMarginLeft(30).setMarginRight(30);
   var p0 = body.getParagraphs()[0]; p0.setText(cfg.finca_nombre); p0.setHeading(DocumentApp.ParagraphHeading.HEADING2);
-  if (avance) body.appendParagraph('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm')).editAsText().setBold(true).setForegroundColor('#b8392b');
+  if (avance) body.appendParagraph('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm')).editAsText().setBold(true).setItalic(true).setForegroundColor('#000000');
   var tars = {}; leerTarifas().forEach(function (t) { var x = fmt(t.desde); if (x <= corte) tars[x] = t.tarifa; });
   body.appendParagraph('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' +
-    tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId);
+    tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId).editAsText().setBold(false).setItalic(false).setForegroundColor('#000000');
   var conAj = calc.ajuste > 0;
   var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8); }))
     .concat(conAj ? ['Ajuste*'] : []).concat(['Libras', 'Monto', 'Firma o huella']);
@@ -863,7 +864,7 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
   var nCol = head.length;
   t.setColumnWidth(0, 22); t.setColumnWidth(1, 120); t.setColumnWidth(nCol - 1, 120); t.setColumnWidth(nCol - 2, 50); t.setColumnWidth(nCol - 3, 42);
   for (var c = 0; c < nCol; c++) {
-    t.getRow(0).getCell(c).setBackgroundColor('#3b2a20').editAsText().setForegroundColor('#ffffff').setBold(true);
+    t.getRow(0).getCell(c).setBackgroundColor('#404040').editAsText().setForegroundColor('#ffffff').setBold(true);
     t.getRow(data.length - 1).getCell(c).editAsText().setBold(true);
   }
   for (var r = 1; r < data.length - 1; r++) t.getRow(r).setMinimumHeight(26);
@@ -945,6 +946,68 @@ function guardarPago(user, r) {
   }
 }
 
+// ── Telegram ──
+function htmlT(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function numT(n) { return Number(r1(n)).toLocaleString('en-US'); }
+
+function destinosDe(txt) {
+  var o = {};
+  String(txt || '').split(' · ').forEach(function (x) { var m = x.match(/^(.+): ([\d.]+) lb$/); if (m) o[m[1]] = (o[m[1]] || 0) + Number(m[2]); });
+  return o;
+}
+
+function textoTelegramDia(fecha, reps, porZona, actualizado) {
+  var cfg = leerConfig(), real = 0, env = 0, hoyCli = {}, temp = {};
+  reps.forEach(function (f) {
+    real += Number(f[6]); env += Number(f[11]);
+    var d = destinosDe(f[17]); Object.keys(d).forEach(function (k) { hoyCli[k] = (hoyCli[k] || 0) + d[k]; });
+  });
+  filasDe('Reportes', 18).forEach(function (f) {
+    if (f[14] === 'Anulado' || fmt(f[1]) > fecha) return;
+    var d = destinosDe(f[17]); Object.keys(d).forEach(function (k) { temp[k] = (temp[k] || 0) + d[k]; });
+  });
+  var lista = function (o) { return Object.keys(o).sort(function (a, b) { return o[b] - o[a]; }).map(function (k) { return '• ' + htmlT(k) + ': ' + numT(o[k]) + ' lb'; }).join('\n'); };
+  var t = '<b>' + htmlT(cfg.finca_nombre) + '</b>\nReporte del día · ' + fechaTexto(fecha) + (actualizado ? ' <i>(actualizado)</i>' : '') +
+    '\n\n<b>TOTAL ENVIADO: ' + numT(env) + ' lb</b>  (peso real ' + numT(real) + ' lb)';
+  var cl = Object.keys(hoyCli);
+  if (cl.length === 1) t += '\n\nCliente: ' + htmlT(cl[0]) + ' · ' + numT(hoyCli[cl[0]]) + ' lb';
+  else if (cl.length > 1) t += '\n\n<b>Por cliente:</b>\n' + lista(hoyCli);
+  else t += '\n\n<i>Sin destino registrado</i>';
+  if (Object.keys(porZona).length > 1) t += '\n\n<b>Total por zona:</b>\n' + lista(porZona);
+  var per = periodoAbierto();
+  if (per) {
+    var ini = fmt(per.inicio), c = calcularPlanilla(ini, fecha);
+    t += '\n\n<b>Acumulado de la semana</b> (desde ' + fechaTexto(ini) + '): ' + numT(c.libras) + ' lb · $' + c.monto.toFixed(2);
+  }
+  if (Object.keys(temp).length) t += '\n\n<b>Acumulado por cliente (temporada):</b>\n' + lista(temp);
+  return t;
+}
+
+function enviarTelegram(texto) {
+  var p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN'), chat = p.getProperty('TELEGRAM_CHAT');
+  if (!tok || !chat) return false;
+  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage',
+    { method: 'post', payload: { chat_id: chat, text: texto, parse_mode: 'HTML' }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Telegram ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
+  return true;
+}
+
+/** Menú: busca el grupo donde está el bot y lo deja vinculado. */
+function vincularTelegram() {
+  var ui = SpreadsheetApp.getUi(), p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN');
+  if (!tok) { ui.alert('Falta la clave del bot. Agrega la propiedad TELEGRAM_TOKEN en Apps Script → Configuración del proyecto → Propiedades de la secuencia de comandos.'); return; }
+  var r = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/getUpdates', { muteHttpExceptions: true }).getContentText());
+  if (!r.ok) { ui.alert('La clave del bot no es válida.'); return; }
+  var grupos = (r.result || []).map(function (u) { var m = u.message || u.my_chat_member || {}; return m.chat; })
+    .filter(function (c) { return c && (c.type === 'group' || c.type === 'supergroup'); });
+  if (!grupos.length) { ui.alert('No encontré el grupo. Agrega el bot al grupo, escribe un mensaje en el grupo y vuelve a intentar.'); return; }
+  var g = grupos[grupos.length - 1];
+  p.setProperty('TELEGRAM_CHAT', String(g.id));
+  enviarTelegram('✅ Grupo vinculado. Aquí llegará el reporte del día de <b>' + htmlT(leerConfig().finca_nombre) + '</b>.');
+  bitacora('Sistema', 'Telegram vinculado', g.title || g.id);
+  ui.alert('Listo: grupo "' + (g.title || g.id) + '" vinculado. Revisa el mensaje de prueba en Telegram.');
+}
+
 function borrarCache() { CacheService.getScriptCache().remove('catalogo'); }
 
 // ── Reporte por pesaje (llega desde el teléfono, hecho sin señal) ──
@@ -972,7 +1035,8 @@ function guardarReportePesaje(user, r) {
   if (r.foto) { try { url = guardarFoto(r); } catch (e) { obs += (obs ? ' · ' : '') + 'Foto no guardada: ' + e.message; } }
   sh.appendRow([r.id, parseFecha(r.fecha), r.pesajeId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), Number(r.pesoReal),
     Number(r.entregas || 0), Number(r.cortadores || 0), r.taraTipo === 'lb' ? r.taraValor + ' lb' : r.taraValor + '%', Number(r.taraLb),
-    Number(r.pesoEnviado), url, url ? 'Pendiente' : '', 'Recibido', new Date(), obs]);
+    Number(r.pesoEnviado), url, url ? 'Pendiente' : '', 'Recibido', new Date(), obs,
+    (r.destinos || []).filter(function (x) { return x.nombre && Number(x.lb) > 0; }).map(function (x) { return x.nombre + ': ' + r1(x.lb) + ' lb'; }).join(' · ')]);
   borrarCache();
   bitacora(user.usuario, 'Reporte de pesaje', r.zonaNombre + ' · ' + r.pesoEnviado + ' lb');
   intentarResumenDia(r.fecha);
@@ -991,7 +1055,7 @@ function guardarFoto(r) {
 function intentarResumenDia(fecha) {
   var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha; });
   if (!pes.length || pes.some(function (f) { return f[8] !== 'Cerrado'; })) return;
-  var reps = filasDe('Reportes', 17).filter(function (f) { return fmt(f[1]) === fecha && f[14] !== 'Anulado'; });
+  var reps = filasDe('Reportes', 18).filter(function (f) { return fmt(f[1]) === fecha && f[14] !== 'Anulado'; });
   var con = {}; reps.forEach(function (f) { con[f[2]] = 1; });
   if (pes.some(function (f) { return !con[f[0]]; })) return;
   var p = PropertiesService.getScriptProperties(), k = 'resumen_' + fecha, antes = Number(p.getProperty(k) || 0);
@@ -1012,6 +1076,7 @@ function intentarResumenDia(fecha) {
     try { MailApp.sendEmail(correos.join(','), 'Resumen del día ' + fechaTexto(fecha) + ' · ' + cfg.finca_nombre, txt); }
     catch (e) { bitacora('Sistema', 'Error correo resumen', e.message); }
   }
+  try { enviarTelegram(textoTelegramDia(fecha, reps, porZona, antes)); } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
   p.setProperty(k, String(reps.length));
   bitacora('Sistema', 'Resumen del día', fecha + ' · ' + reps.length + ' pesaje(s) · ' + env + ' lb enviadas');
 }

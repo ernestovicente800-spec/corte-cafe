@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.4.2';
+const VERSION = '1.5.0';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -1107,7 +1107,9 @@ Vistas.reportePesaje = async () => {
       <div style="display:flex;gap:10px;align-items:center"><div class="chips" style="flex:0 0 auto"><button class="chip act" data-t="%">%</button><button class="chip" data-t="lb">lb</button></div>
       <input class="i" id="tv" type="number" inputmode="decimal" step="0.1" min="0" value="0"></div>
       <div class="kpi" style="margin-top:12px"><b id="env" style="font-size:30px">—</b><small>peso enviado (con tara)</small></div></div>
-    <div class="card"><h2>2. Foto del talonario</h2>
+    <div class="card"><h2>2. Destino</h2><div id="dests"></div>
+      <button class="btn sec chico" id="addD" style="margin-top:8px">＋ Otro destino</button><p id="difD" class="muted" style="margin:8px 0 0"></p></div>
+    <div class="card"><h2>3. Foto del talonario</h2>
       <label class="btn sec" style="display:block;text-align:center">📷 Tomar foto<input type="file" accept="image/*" capture="environment" id="foto" hidden></label>
       <img id="prev" alt="" style="width:100%;border-radius:12px;margin-top:10px;display:none"></div>
     <button class="btn verde big" id="g">Guardar reporte</button>
@@ -1115,14 +1117,30 @@ Vistas.reportePesaje = async () => {
   </main>`);
   const env = () => { const v = parseFloat($('#tv').value) || 0; const t = Math.ceil(Math.round((real + (tipo === '%' ? real * v / 100 : v)) * 1000) / 1000); $('#env').textContent = lb(t); return {t, v}; };
   document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tipo = b.dataset.t; document.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('act', x === b)); env(); });
-  $('#tv').oninput = env; env();
+  const destL = (S.cat?.destinos || []).filter(x => x.activo); const ds = [{nombre:'', lb:''}];
+  const pintarD = () => {
+    const {t} = env(), uno = ds.length === 1;
+    $('#dests').innerHTML = ds.map((x, i) => `<div class="row" style="margin-top:${i ? 8 : 0}px"><select class="i" data-di="${i}"><option value="">${destL.length ? 'Elige destino' : 'Sin destinos (agrégalos en Configuración)'}</option>${destL.map(d => `<option ${x.nombre === d.nombre ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>
+      ${uno ? '' : `<input class="i" data-dl="${i}" type="number" inputmode="decimal" placeholder="Libras" value="${esc(x.lb)}" style="flex:0 0 110px">`}</div>`).join('');
+    document.querySelectorAll('[data-di]').forEach(el => el.onchange = () => { ds[el.dataset.di].nombre = el.value; });
+    document.querySelectorAll('[data-dl]').forEach(el => el.oninput = () => { ds[el.dataset.dl].lb = el.value; difD(); });
+    difD();
+  };
+  const difD = () => { if (ds.length === 1) { $('#difD').textContent = ''; return 0; }
+    const d = Math.round((env().t - ds.reduce((a, x) => a + (parseFloat(x.lb) || 0), 0)) * 10) / 10;
+    $('#difD').textContent = Math.abs(d) <= 0.5 ? '✓ Las libras cuadran con el peso enviado' : d > 0 ? 'Falta repartir ' + lb(d) : 'Sobran ' + lb(-d); return d; };
+  $('#addD').onclick = () => { if (ds.length === 1) ds[0].lb = String(env().t); ds.push({nombre:'', lb:''}); pintarD(); };
+  $('#tv').oninput = () => { env(); difD(); }; pintarD();
   $('#foto').onchange = async e => { const f = e.target.files[0]; if (!f) return;
     try { foto = await reducirFoto(f); $('#prev').src = foto; $('#prev').style.display = 'block'; } catch(err) { toast('No se pudo leer la foto', 'err'); } };
   $('#g').onclick = async () => {
     const {t, v} = env();
+    if (ds.length > 1 && (Math.abs(difD()) > 0.5 || ds.some(x => !x.nombre))) return toast('Elige cada destino y reparte el peso enviado completo', 'err');
+    if (destL.length && !ds[0].nombre && !await confirmar('Sin destino', '¿Guardar el reporte sin indicar a qué cliente o beneficio va?', 'Guardar sin destino', 'verde')) return;
     if (!foto && !await confirmar('Sin foto', '¿Guardar el reporte sin la foto del talonario?', 'Guardar sin foto', 'verde')) return;
     const r = regBase('REPORTE', {fecha:p.fecha, pesajeId:p.id, zonaId:p.zonaId, zonaNombre:p.zonaNombre, pesoReal:real, entregas:ps.length, cortadores:nc,
-      taraTipo:tipo, taraValor:v, taraLb:Math.round((t - real) * 10) / 10, pesoEnviado:t, foto});
+      taraTipo:tipo, taraValor:v, taraLb:Math.round((t - real) * 10) / 10, pesoEnviado:t, foto,
+      destinos: ds.length === 1 ? (ds[0].nombre ? [{nombre:ds[0].nombre, lb:t}] : []) : ds.map(x => ({nombre:x.nombre, lb:parseFloat(x.lb) || 0}))});
     await DB.putReg(r);
     const lista = (await DB.get('pesajesReportados')) || []; lista.push(p.id); await DB.set('pesajesReportados', lista.slice(-200));
     await DB.set('reportePendiente', null);
