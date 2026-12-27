@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.5.2';
+var VERSION = '1.6.0';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -46,6 +46,9 @@ var HOJAS = {
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
                'Anula a', 'Motivo', 'Usuario ID', 'Usuario', 'Dispositivo', 'Registrado en (teléfono)',
                'Sincronizado', 'Pesaje', 'Periodo'],
+  Talonarios: ['Reporte ID', 'Fecha reporte', 'Zona', 'N° talonario', 'Fecha talonario', 'Envío N°', 'Remitente', 'Código cooperativa',
+               'Sacos', 'Tipo de café', 'Calidad', 'Motorista', 'Placa', 'Licencia', 'Peso bruto (lb)', 'Tara (lb)', 'Peso neto (lb)',
+               'Hora de salida', 'Observaciones', 'Destino', 'Peso enviado app (lb)', 'Diferencia (lb)', 'Estado', 'Leído', 'Foto'],
   Periodos:   ['ID', 'Inicio', 'Cierre', 'Estado', 'Cerrado por', 'Total libras', 'Total US$', 'PDF'],
   Planilla:   ['Periodo', 'N°', 'Cortador ID', 'Cortador', 'Libras', 'Monto US$', 'Pagado', 'Saldo'],
   Pagos:      ['ID', 'Periodo', 'Cortador ID', 'Cortador', 'Monto US$', 'Fecha de pago', 'Pagado por', 'Notas'],
@@ -327,7 +330,7 @@ function apiSync(user, req) {
         if (existentes[r.id]) { resultado.aceptados.push(r.id); return; }   // ya estaba: no duplicar
         var err = validarRegistro(r, cortadores, zonas, max, existentes, anulados);
         if (!err && r.tipo === 'ANULACION' && periodoDe[r.anulaA]) err = 'Esa pesada ya está en una planilla cerrada';
-        var yaRep = r.tipo === 'ANULACION' && (conReporte[r.fecha] || repPesaje[pesajeDe[r.anulaA]]);
+        var yaRep = r.tipo === 'ANULACION' && ((!r.porPesaje && conReporte[r.fecha]) || repPesaje[pesajeDe[r.anulaA]]);
         if (!err && yaRep && !esAdmin) err = 'El reporte de ese pesaje ya fue enviado: solo un administrador puede eliminar';
         if (err) { resultado.rechazados.push({ id: r.id, motivo: err }); return; }
         var c = cortadores[r.cortadorId] || {};
@@ -654,10 +657,11 @@ function registrarPesaje(user, r) {
   if (r.tipo === 'PESAJE_ABRE') {
     if (k < 0) sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), r.hora, '', 'Abierto']);
   } else if (k >= 0) {
-    sh.getRange(k + 2, 8, 1, 2).setValues([[r.hora, 'Cerrado']]);
+    sh.getRange(k + 2, 8, 1, 2).setValues([[r.hora, r.anulado ? 'Anulado' : 'Cerrado']]);
   } else {
-    sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), '', r.hora, 'Cerrado']);
+    sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), '', r.hora, r.anulado ? 'Anulado' : 'Cerrado']);
   }
+  if (r.motivo) bitacora(user.usuario, r.anulado ? 'Pesaje anulado' : 'Pesaje atrasado', r.zonaNombre + ' · ' + r.fecha + ' · ' + r.motivo);
 }
 
 function crearCortadorDesdeApp(user, r) {
@@ -732,7 +736,8 @@ function catalogo(user) {
   if (raw) c = JSON.parse(raw);
   else {
     c = { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()),
-      destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()) };
+      destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()),
+      periodos: filasDe('Periodos', 4).map(function (f) { return { id: f[0], inicio: fmt(f[1]), cierre: f[2] ? fmt(f[2]) : '', estado: f[3] }; }) };
     try { cache.put('catalogo', JSON.stringify(c), 300); } catch (e) {}
   }
   c.user = publicoUsuario(user);
@@ -816,6 +821,7 @@ function apiCerrarPeriodo(user, d) {
     var fila = pids.indexOf(per.id) + 2;
     ps.getRange(fila, 3, 1, 5).setValues([[parseFecha(corte), 'Cerrado', user.nombre, calc.libras, calc.monto]]);
     ps.appendRow([siguienteId(pids, 'P', 3), parseFecha(sumarDia(corte, 1)), '', 'Abierto', '', '', '', '']);
+    borrarCache();
     var url = '', blob = null;
     try { var pdf = generarPlanillaPDF(per.id, per.inicio, corte, calc); url = pdf.getUrl(); blob = pdf.getBlob(); ps.getRange(fila, 8).setValue(url); }
     catch (e) { bitacora('Sistema', 'Error PDF', e.message); }
@@ -967,14 +973,10 @@ function destinosDe(txt) {
 }
 
 function textoTelegramDia(fecha, reps, porZona, actualizado) {
-  var cfg = leerConfig(), real = 0, env = 0, hoyCli = {}, temp = {};
+  var cfg = leerConfig(), real = 0, env = 0, hoyCli = {}, temp = acumuladoTalonarios();
   reps.forEach(function (f) {
     real += Number(f[6]); env += Number(f[11]);
     var d = destinosDe(f[17]); Object.keys(d).forEach(function (k) { hoyCli[k] = (hoyCli[k] || 0) + d[k]; });
-  });
-  filasDe('Reportes', 18).forEach(function (f) {
-    if (f[14] === 'Anulado' || fmt(f[1]) > fecha) return;
-    var d = destinosDe(f[17]); Object.keys(d).forEach(function (k) { temp[k] = (temp[k] || 0) + d[k]; });
   });
   var lista = function (o) { return Object.keys(o).sort(function (a, b) { return o[b] - o[a]; }).map(function (k) { return '• ' + htmlT(k) + ': ' + numT(o[k]) + ' lb'; }).join('\n'); };
   var t = '<b>' + htmlT(cfg.finca_nombre) + '</b>\nReporte del día · ' + fechaTexto(fecha) + (actualizado ? ' <i>(actualizado)</i>' : '') +
@@ -982,14 +984,14 @@ function textoTelegramDia(fecha, reps, porZona, actualizado) {
   var cl = Object.keys(hoyCli);
   if (cl.length === 1) t += '\n\nCliente: ' + htmlT(cl[0]) + ' · ' + numT(hoyCli[cl[0]]) + ' lb';
   else if (cl.length > 1) t += '\n\n<b>Por cliente:</b>\n' + lista(hoyCli);
-  else t += '\n\n<i>Sin destino registrado</i>';
+
   if (Object.keys(porZona).length > 1) t += '\n\n<b>Total por zona:</b>\n' + lista(porZona);
   var per = periodoAbierto();
   if (per) {
     var ini = fmt(per.inicio), c = calcularPlanilla(ini, fecha);
     t += '\n\n<b>Acumulado de la semana</b> (desde ' + fechaTexto(ini) + '): ' + numT(c.libras) + ' lb · $' + c.monto.toFixed(2);
   }
-  if (Object.keys(temp).length) t += '\n\n<b>Acumulado por cliente (temporada):</b>\n' + lista(temp);
+  if (Object.keys(temp).length) t += '\n\n<b>Acumulado de la temporada (talonarios):</b>\n' + lista(temp);
   return t;
 }
 
@@ -1099,7 +1101,7 @@ function guardarFoto(r) {
 
 /** Cuando todos los pesajes del día están cerrados y reportados, envía el resumen del día. */
 function intentarResumenDia(fecha) {
-  var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha; });
+  var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha && f[8] !== 'Anulado'; });
   if (!pes.length || pes.some(function (f) { return f[8] !== 'Cerrado'; })) return;
   var reps = filasDe('Reportes', 18).filter(function (f) { return fmt(f[1]) === fecha && f[14] !== 'Anulado'; });
   var con = {}; reps.forEach(function (f) { con[f[2]] = 1; });
@@ -1291,4 +1293,90 @@ function siguienteId(ids, prefijo, digitos) {
 
 function normalizar(s) {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+
+// ───────────────────── Lectura de talonarios con Gemini ─────────────────────
+var DESTINO_MAQUILA = 'Maquila – Café Maculata', DESTINO_VENTA = 'Venta al beneficio (Los Ausoles)';
+
+/** Ejecutar una vez desde el editor: crea el disparador que lee los talonarios cada 10 minutos. */
+function instalarLecturaIA() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'procesarLecturas') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('procesarLecturas').timeBased().everyMinutes(10).create();
+  procesarLecturas();
+}
+
+function procesarLecturas() {
+  var p = PropertiesService.getScriptProperties();
+  if (!p.getProperty('GEMINI_KEY')) return;
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return;
+  try {
+    var sh = hoja('Reportes'); if (sh.getLastRow() < 2) return;
+    var filas = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues(), hechos = 0;
+    for (var i = 0; i < filas.length && hechos < 5; i++) {
+      var f = filas[i];
+      if (f[13] !== 'Pendiente' || !f[12] || f[14] === 'Anulado') continue;
+      hechos++;
+      var kInt = 'ia_' + f[0], intentos = Number(p.getProperty(kInt) || 0);
+      try {
+        var t = leerTalonario(f[12]);
+        var res = guardarTalonario(f, t);
+        sh.getRange(i + 2, 14).setValue(res.resumen);
+        p.deleteProperty(kInt);
+      } catch (e) {
+        if (intentos + 1 >= 3) { sh.getRange(i + 2, 14).setValue('Error: ' + String(e.message).slice(0, 120)); p.deleteProperty(kInt); bitacora('Sistema', 'Error lectura IA', e.message); }
+        else p.setProperty(kInt, String(intentos + 1));
+      }
+    }
+  } finally { lock.releaseLock(); }
+}
+
+function leerTalonario(urlFoto) {
+  var id = (String(urlFoto).match(/[-\w]{25,}/) || [])[0];
+  var blob = DriveApp.getFileById(id).getBlob();
+  var p = PropertiesService.getScriptProperties(), key = p.getProperty('GEMINI_KEY');
+  var instr = 'Lee esta foto de un talonario de envío de café uva del Beneficio "Los Ausoles" (El Salvador), escrito a mano. ' +
+    'Devuelve SOLO JSON con estas claves (texto tal como aparece; null si no se lee): numero_talonario, fecha (formato AAAA-MM-DD), envio_no, ' +
+    'remitente, codigo_cooperativa, sacos (número), tipo_cafe, calidad (la casilla marcada en "Calidad de café del envío"), motorista, placa, licencia, ' +
+    'peso_bruto, tara, peso_neto (números; aunque la casilla diga quintales, las cifras están en libras), hora_salida, observaciones.';
+  var body = { contents: [{ parts: [{ text: instr }, { inline_data: { mime_type: blob.getContentType() || 'image/jpeg', data: Utilities.base64Encode(blob.getBytes()) } }] }],
+    generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
+  var modelo = p.getProperty('GEMINI_MODEL') || 'gemini-flash-latest';
+  var r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent?key=' + key,
+    { method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true });
+  if (r.getResponseCode() === 404 && !p.getProperty('GEMINI_MODEL')) {   // el alias cambió: buscar un modelo flash disponible
+    var lista = JSON.parse(UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?key=' + key).getContentText()).models || [];
+    var m = lista.filter(function (x) { return /flash/.test(x.name) && !/lite|image|tts|live/.test(x.name) && (x.supportedGenerationMethods || []).indexOf('generateContent') >= 0; }).pop();
+    if (!m) throw new Error('No hay modelo Gemini disponible');
+    p.setProperty('GEMINI_MODEL', m.name.replace('models/', ''));
+    return leerTalonario(urlFoto);
+  }
+  if (r.getResponseCode() !== 200) throw new Error('Gemini ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 150));
+  var txt = JSON.parse(r.getContentText()).candidates[0].content.parts.map(function (x) { return x.text || ''; }).join('');
+  return JSON.parse(txt.replace(/^```(json)?|```$/g, '').trim());
+}
+
+function numIA(v) { var n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isNaN(n) ? '' : n; }
+
+function guardarTalonario(f, t) {
+  var obs = String(t.observaciones || '').trim();
+  var destino = /maquila/i.test(obs) ? DESTINO_MAQUILA : DESTINO_VENTA;
+  var neto = numIA(t.peso_neto), env = Number(f[11]), dif = neto === '' ? '' : r1(neto - env);
+  var estado = neto === '' ? 'Revisar: peso no legible' : Math.abs(dif) > 0.5 ? 'Revisar: diferencia' : 'Coincide';
+  hoja('Talonarios').appendRow([f[0], f[1], f[3], String(t.numero_talonario || ''), String(t.fecha || ''), String(t.envio_no || ''), t.remitente || '',
+    String(t.codigo_cooperativa || ''), numIA(t.sacos), t.tipo_cafe || '', t.calidad || '', t.motorista || '', String(t.placa || ''), String(t.licencia || ''),
+    numIA(t.peso_bruto), numIA(t.tara), neto, String(t.hora_salida || ''), obs, destino, env, dif, estado, new Date(), f[12]]);
+  var acum = acumuladoTalonarios();
+  var msg = '📄 <b>Talonario N° ' + htmlT(t.numero_talonario || '¿?') + '</b> · ' + fechaTexto(fmt(f[1])) + ' · ' + htmlT(f[3]) +
+    '\n' + htmlT(destino) + ' · neto ' + (neto === '' ? '¿?' : numT(neto)) + ' lb' + (t.sacos ? ' · ' + t.sacos + ' sacos' : '') +
+    (estado === 'Coincide' ? '\n✓ Coincide con la app' : '\n⚠️ <b>REVISAR:</b> app ' + numT(env) + ' lb · talonario ' + (neto === '' ? 'no legible' : numT(neto) + ' lb · diferencia ' + (dif > 0 ? '+' : '') + numT(dif) + ' lb')) +
+    '\n\n<b>Acumulado temporada:</b>\n' + Object.keys(acum).map(function (k) { return '• ' + htmlT(k) + ': ' + numT(acum[k]) + ' lb'; }).join('\n');
+  try { enviarTelegram(msg); } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
+  return { resumen: 'N° ' + (t.numero_talonario || '¿?') + ' · neto ' + neto + ' lb · ' + (destino === DESTINO_MAQUILA ? 'Maquila' : 'Venta') + ' · ' + estado };
+}
+
+function acumuladoTalonarios() {
+  var o = {};
+  filasDe('Talonarios', 20).forEach(function (f) { var n = Number(f[16]); if (n > 0) o[f[19]] = (o[f[19]] || 0) + n; });
+  return o;
 }
