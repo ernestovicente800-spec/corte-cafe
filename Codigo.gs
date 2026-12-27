@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.5.1';
+var VERSION = '1.5.2';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -994,10 +994,20 @@ function textoTelegramDia(fecha, reps, porZona, actualizado) {
 }
 
 function enviarTelegram(texto) {
+  return tgPost('sendMessage', { text: texto, parse_mode: 'HTML' });
+}
+
+/** Envía a Telegram; si el grupo pasó a supergrupo, guarda la nueva dirección y reintenta. */
+function tgPost(metodo, payload) {
   var p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN'), chat = p.getProperty('TELEGRAM_CHAT');
   if (!tok || !chat) return false;
-  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage',
-    { method: 'post', payload: { chat_id: chat, text: texto, parse_mode: 'HTML' }, muteHttpExceptions: true });
+  var url = 'https://api.telegram.org/bot' + tok + '/' + metodo, opt = { method: 'post', payload: payload, muteHttpExceptions: true };
+  payload.chat_id = chat;
+  var r = UrlFetchApp.fetch(url, opt);
+  if (r.getResponseCode() === 400) {
+    var nuevo = null; try { nuevo = JSON.parse(r.getContentText()).parameters.migrate_to_chat_id; } catch (e) {}
+    if (nuevo) { p.setProperty('TELEGRAM_CHAT', String(nuevo)); payload.chat_id = String(nuevo); r = UrlFetchApp.fetch(url, opt); }
+  }
   if (r.getResponseCode() !== 200) throw new Error('Telegram ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
   return true;
 }
@@ -1007,12 +1017,7 @@ function captionPlanilla(id, ini, fin, n, libras, monto) {
 }
 
 function enviarTelegramPdf(blob, caption) {
-  var p = PropertiesService.getScriptProperties(), tok = p.getProperty('TELEGRAM_TOKEN'), chat = p.getProperty('TELEGRAM_CHAT');
-  if (!tok || !chat) return false;
-  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendDocument',
-    { method: 'post', payload: { chat_id: chat, caption: caption, parse_mode: 'HTML', document: blob }, muteHttpExceptions: true });
-  if (r.getResponseCode() !== 200) throw new Error('Telegram ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
-  return true;
+  return tgPost('sendDocument', { caption: caption, parse_mode: 'HTML', document: blob });
 }
 
 function apiTelegramPlanilla(d) {

@@ -108,7 +108,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.5.2';
+const VERSION = '1.5.3';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -413,8 +413,8 @@ async function contar() {
 
 async function sincronizar(manual=false) {
   if (S.syncing) return;
-  if (!S.demo && !navigator.onLine) { S.online = false; pintarEstado(); if (manual) toast('Sin señal. Los datos siguen guardados en el teléfono.'); return; }
-  S.syncing = true; pintarEstado();
+  if (!S.demo && !navigator.onLine && !S.pendientes && !manual) { S.online = false; pintarEstado(); return; }
+  S.syncing = true; S.ultimoIntento = new Date(); pintarEstado();
   try {
     const regs = (await DB.allRegs()).filter(r => r.estado === 'pendiente').sort((a,b) => a.creado < b.creado ? -1 : 1);
     const cuentas = (await DB.get('cuentas')) || {};
@@ -423,7 +423,8 @@ async function sincronizar(manual=false) {
     regs.forEach(r => (grupos[r.usuarioLogin] = grupos[r.usuarioLogin] || []).push(r));
     let enviados = 0, rechazados = 0, sinSesion = [];
     for (const login of Object.keys(grupos)) {
-      const token = cuentas[login]?.token;
+      let token = cuentas[login]?.token;
+      if (!token && login === S.session?.user?.usuario && S.session.token) { token = S.session.token; if (cuentas[login]) { cuentas[login].token = token; await DB.set('cuentas', cuentas); } }
       if (!token) { sinSesion.push(login); continue; }
       const lista = grupos[login];
       const normales = lista.filter(r => r.tipo !== 'REPORTE'), lotes = [];
@@ -452,7 +453,7 @@ async function sincronizar(manual=false) {
     S.online = true; S.ultimaSync = new Date().toISOString(); await DB.set('ultimaSync', S.ultimaSync);
     if (manual || enviados) toast(enviados ? `✓ ${enviados} registro(s) enviados` : 'Todo está al día ✓', 'ok');
     if (rechazados) toast(`⚠ ${rechazados} registro(s) con problemas. Revisa "Pendientes".`, 'err');
-    if (sinSesion.length && manual) toast(`El usuario ${sinSesion.join(', ')} debe volver a entrar con señal para enviar sus datos.`, 'err');
+    if (sinSesion.length && (manual || !S.avisoSesion)) S.avisoSesion = true, toast(`El usuario ${sinSesion.join(', ')} debe volver a entrar con señal para enviar sus datos.`, 'err');
   } catch (e) {
     S.online = false;
     if (manual) toast('No se pudo conectar. Los datos siguen guardados en el teléfono.', 'err');
@@ -503,7 +504,7 @@ function pintarEstado() {
   let cls = 'off', txt = 'Sin señal';
   if (S.syncing) { cls = 'sync'; txt = 'Enviando…'; }
   else if (S.online && (S.demo || navigator.onLine)) { cls = 'on'; txt = 'En línea'; }
-  if (S.pendientes) txt += ` · ${S.pendientes}⏳`;
+  if (S.pendientes) txt += ` · ${S.pendientes}⏳` + (S.ultimoIntento ? ` ${S.ultimoIntento.toTimeString().slice(0,5)}` : '');
   el.className = 'pill ' + cls; el.innerHTML = `<i></i>${txt}`;
 }
 const V = html => { $('#vista').innerHTML = html; pintarEstado(); };
@@ -1273,7 +1274,11 @@ function iniciarDemoBar() {
   window.addEventListener('online', () => { S.online = true; pintarEstado(); sincronizar(); });
   window.addEventListener('offline', () => { S.online = false; pintarEstado(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizar(); });
-  setInterval(() => { if (S.session) sincronizar(); }, 60000);
+  let tCat = Date.now();
+  setInterval(() => {
+    if (S.pendientes) sincronizar();
+    else if (S.session && Date.now() - tCat > 300000) { tCat = Date.now(); sincronizar(); }
+  }, 30000);
   if (!S.device) reemplazar('conectar');
   else if (!S.session) reemplazar('login');
   else { reemplazar('inicio'); sincronizar(); }
