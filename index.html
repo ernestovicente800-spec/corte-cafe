@@ -90,6 +90,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
 .tb{width:100%;border-collapse:collapse;font-size:14px}.tb th{text-align:left;color:var(--suave);font-weight:600;padding:9px 6px;border-bottom:2px solid var(--linea);cursor:pointer;white-space:nowrap}.tb td{padding:11px 6px;border-bottom:1px solid var(--linea)}.tb tr[data-id]{cursor:pointer}.tb tr[data-id]:active{background:#f6f0e7}
 .fresco{font-size:13px;color:var(--suave);text-align:center;margin:0}.fresco.sin{color:#7a5210;font-weight:600}
 .nueva{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:55;background:var(--cafe);color:#fff;border-radius:12px;padding:10px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 4px 14px rgba(0,0,0,.3)}.nueva span{flex:1}
+.rep svg{display:block;max-width:100%;height:auto}.rep [data-t]{cursor:pointer}
 .link{background:none;border:0;color:var(--cafe2);text-decoration:underline;cursor:pointer;font-size:15px;padding:8px}
 </style>
 </head>
@@ -111,9 +112,9 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.6.4';
+const VERSION = '1.6.5';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
-const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
+const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',costos:'Ver costos en reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
 
 /* ---------------- Utilidades ---------------- */
@@ -403,7 +404,7 @@ const S = {
 async function api(body) {
   if (S.demo) return Demo.call(body);
   if (!S.apiUrl) throw new Error('Sin servidor configurado');
-  const lenta = ['cerrarPeriodo','pdfDatos','telegramPlanilla'].includes(body.action) || (body.registros || []).some(r => r.tipo === 'REPORTE' || r.tipo === 'RECIBO');
+  const lenta = ['cerrarPeriodo','pdfDatos','telegramPlanilla','telegramReporte'].includes(body.action) || (body.registros || []).some(r => r.tipo === 'REPORTE' || r.tipo === 'RECIBO');
   const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), lenta ? 90000 : 25000);
   try {
     const r = await fetch(S.apiUrl, {method:'POST', body:JSON.stringify(body), headers:{'Content-Type':'text/plain;charset=utf-8'}, signal:ctl.signal, redirect:'follow'});
@@ -456,7 +457,7 @@ async function precargar() {
   if (S.demo || !S.session?.token || S.precargando || Date.now() - (S.precarga || 0) < 600000) return;
   S.precargando = true;
   try {
-    const lista = [puede('reportes') && ['reportes', {action:'resumen', fecha:hoyTxt()}],
+    const lista = [puede('reportes') && ['datosrep', {action:'datosReportes'}],
       (puede('periodos') || puede('pagos')) && ['planilla', {action:'estadoPeriodo', datos:{corte:hoyTxt()}}],
       puede('cortadores') && ['cortadores', {action:'listar', tipo:'cortadores'}]].filter(Boolean);
     for (const [c, pedido] of lista) {
@@ -713,7 +714,7 @@ const Vistas = {
       puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas de hoy</b><small>${lb(tot.libras)} · ${tot.entregas} entregas</small></div></button>`,
       puede('registrar') && `<button class="tile" onclick="ir('recibos')"><span class="ico">🧾</span><div><b>Recibos del beneficio</b><small>${recs.length ? recs.length + ' por completar' : 'Al día ✓'}</small></div></button>`,
       (S.pendientes || S.rechazados) && `<button class="tile" onclick="ir('pendientes')"><span class="ico">${S.rechazados ? '⚠️' : '⏳'}</span><div><b>Pendientes</b><small>${S.pendientes} por enviar${S.rechazados ? ` · ${S.rechazados} con problema` : ''}</small></div></button>`,
-      puede('reportes') && `<button class="tile" onclick="ir('reportes')"><span class="ico">📊</span><div><b>Reportes</b><small>Totales y acumulado</small></div></button>`,
+      puede('reportes') && `<button class="tile" onclick="ir('reportes')"><span class="ico">📊</span><div><b>Reportes</b><small>Gráficos por fecha</small></div></button>`,
       puede('cortadores') && `<button class="tile" onclick="ir('cortadores')"><span class="ico">👥</span><div><b>Cortadores</b><small>${(S.cat?.cortadores||[]).filter(c=>c.activo).length} activos${(S.cat?.cortadores||[]).some(c=>c.estado==='Pendiente') ? ' · ' + S.cat.cortadores.filter(c=>c.estado==='Pendiente').length + ' por aprobar' : ''}</small></div></button>`,
       puede('zonas') && `<button class="tile" onclick="ir('zonas')"><span class="ico">🗺️</span><div><b>Zonas</b><small>${zonas.length} activas</small></div></button>`,
       puede('usuarios') && `<button class="tile" onclick="ir('usuarios')"><span class="ico">🔑</span><div><b>Usuarios</b><small>Accesos y claves</small></div></button>`,
@@ -884,34 +885,6 @@ const Vistas = {
     });
   },
 
-  /* Reportes */
-  async reportes() {
-    V(`${cabecera('Reportes', fechaLarga(hoyTxt()))}<main><p class="muted center">Cargando…</p></main>`);
-    await cargar('reportes', {action:'resumen', fecha:hoyTxt()}, r => {
-    const filas = o => Object.entries(o).sort((a,b)=>b[1]-a[1]);
-    const maxZ = Math.max(1, ...Object.values(r.hoy.porZona));
-    V(`${cabecera('Reportes', 'Toda la finca · ' + fechaLarga(r.fecha))}
-    <main>
-      <div class="card"><h2>Hoy</h2>
-        <div class="kpis"><div class="kpi"><b>${lb(r.hoy.libras).replace(' lb','')}</b><small>libras</small></div>
-        <div class="kpi"><b>${r.hoy.cortadores}</b><small>cortadores</small></div><div class="kpi"><b>${usd(r.hoy.monto)}</b><small>a pagar</small></div></div></div>
-      <div class="card"><h2>Total por zona (hoy)</h2>${filas(r.hoy.porZona).map(([z,v]) => `<div style="margin:10px 0"><div class="row"><b>${esc(z)}</b><span style="flex:0;white-space:nowrap">${lb(v)}</span></div><div class="bar"><i style="width:${v/maxZ*100}%"></i></div></div>`).join('') || '<p class="muted">Sin pesadas hoy</p>'}</div>
-      <div class="card"><h2>Cortadores con más libras hoy</h2>${r.hoy.top.map((t,i) => `<div class="item"><div class="t"><b>${i+1}. ${esc(t.nombre)}</b></div><span class="n">${lb(t.libras)}</span></div>`).join('') || '<p class="muted">Sin datos</p>'}</div>
-      <div class="card"><h2>Pesador (hoy)</h2>${filas(r.hoy.porPesador).map(([p,v]) => `<div class="item"><div class="t"><b>${esc(p)}</b></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted">Sin datos</p>'}</div>
-      <div class="card"><h2>Acumulado del periodo</h2><p class="muted" style="margin-top:0">Desde ${r.periodo ? fechaLarga(r.periodo.inicio) : '—'}</p>
-        <div class="kpis" style="grid-template-columns:1fr 1fr"><div class="kpi"><b>${lb(r.acumulado.libras)}</b><small>libras</small></div><div class="kpi"><b>${usd(r.acumulado.monto)}</b><small>a pagar</small></div></div>
-        ${filas(r.acumulado.porZona).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>
-      <p class="muted center">Solo cuenta lo que ya llegó a la hoja. Lo pendiente en los teléfonos se suma al sincronizar.</p>
-    </main>`);
-    }, async (e, vig) => {
-      if (e.servidor) return V(`${cabecera('Reportes')}<main><div class="aviso amb">${esc(e.message)}</div></main>`);
-      const t = totalesLocales((await DB.allRegs()).filter(x => x.fecha === hoyTxt()));
-      if (!vig()) return;
-      V(`${cabecera('Reportes')}<main><div class="aviso amb">Los reportes de toda la finca necesitan señal. Mientras tanto, esto es lo registrado en <b>este teléfono</b> hoy:</div>
-        <div class="kpis"><div class="kpi"><b>${lb(t.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${t.entregas}</b><small>entregas</small></div><div class="kpi"><b>${t.cortadores}</b><small>cortadores</small></div></div></main>`);
-    }, r => r.fecha === hoyTxt());
-  },
-
   /* Cortadores */
   async cortadores() {
     S._ord = S._ord || 'nombre';
@@ -927,12 +900,12 @@ const Vistas = {
   },
   async zonas() {
     await listaAdmin('zonas', 'Zonas', 'Nueva zona', { preparar: items => items.filter(z => !z.eliminada), fila: z =>
-      `<div class="item tap" data-id="${z.id}"><div class="t"><b>${esc(z.nombre)}</b><small>${z.id}${z.municipio ? ' · ' + esc(z.municipio) : ''}${z.encargado ? ' · ' + esc(z.encargado) : ''}</small></div>
+      `<div class="item tap" data-id="${z.id}"><div class="t"><b>${esc(z.nombre)}</b><small>${z.id}${z.municipio ? ' · ' + esc(z.municipio) : ''}${z.manzanas ? ' · ' + num(z.manzanas) + ' mz' : ''}${z.encargado ? ' · ' + esc(z.encargado) : ''}</small></div>
       ${z.principal ? '<span class="tag ok">principal</span>' : ''}${z.activa ? '' : '<span class="tag gris">inactiva</span>'}</div>` }, formZona);
   },
   async usuarios() {
     await listaAdmin('usuarios', 'Usuarios', 'Nuevo usuario', { fila: u =>
-      `<div class="item tap" data-id="${u.id}"><div class="t"><b>${esc(u.nombre)}</b><small>${esc(u.usuario)} · ${u.permisos.length === 8 ? 'Acceso total' : u.permisos.map(p=>PERM_NOMBRES[p]).join(', ') || 'Sin permisos'}</small></div>
+      `<div class="item tap" data-id="${u.id}"><div class="t"><b>${esc(u.nombre)}</b><small>${esc(u.usuario)} · ${u.permisos.includes('usuarios') && u.permisos.length >= 8 ? 'Acceso total' : u.permisos.map(p=>PERM_NOMBRES[p]).join(', ') || 'Sin permisos'}</small></div>
       ${u.activo ? '' : '<span class="tag gris">inactivo</span>'}${u.recibeReportes ? '<span class="tag ok">📨</span>' : ''}</div>` }, formUsuario);
   },
 
@@ -962,11 +935,12 @@ const Vistas = {
         <label class="f">Temporada</label><input class="i" id="temp" value="${esc(cfg.temporada||'')}">
         <label class="f">Hora del reporte diario</label><input class="i" id="hora" type="time" value="${esc(cfg.hora_reporte||'16:00')}">
         <label class="f">Máximo de libras por pesada (evita errores de dedo)</label><input class="i" id="max" type="number" inputmode="numeric" value="${esc(cfg.libras_max||'300')}">
+        <label class="f">Cuadre del café: avisar si la diferencia pasa de (%)</label><input class="i" id="avc" type="number" inputmode="decimal" step="0.1" min="0" max="50" value="${esc(cfg.aviso_cuadre ?? '2')}">
         <div style="height:14px"></div><button class="btn" id="gc">Guardar cambios</button>
       </fieldset></div>
     </main>`);
     $('#gc').onclick = async () => {
-      const datos = {finca_nombre:$('#finca').value.trim(), temporada:$('#temp').value.trim(), hora_reporte:$('#hora').value, libras_max:$('#max').value};
+      const datos = {finca_nombre:$('#finca').value.trim(), temporada:$('#temp').value.trim(), hora_reporte:$('#hora').value, libras_max:$('#max').value, aviso_cuadre:$('#avc').value};
       try { const r = await apiSesion({action:'guardarConfig', datos}); if (!r.ok) throw new Error(r.error); toast('Guardado ✓','ok'); sincronizar(); }
       catch(e) { toast(e.message || 'Sin conexión', 'err'); }
     };
@@ -1051,6 +1025,8 @@ function formZona(z) {
   const m = modal(`<h3>${z ? 'Editar zona' : 'Nueva zona'}</h3>
     <label class="f">Nombre</label><input class="i" id="n" value="${esc(z?.nombre||'')}">
     <label class="f">Municipio</label><input class="i" id="mu" value="${esc(z?.municipio||'')}">
+    <label class="f">Área en manzanas (opcional)</label><input class="i" id="mz" type="number" inputmode="decimal" step="0.01" min="0" value="${z?.manzanas || ''}">
+    <div id="mzP" class="hidden"><label class="f">Tu clave, para cambiar las manzanas</label><input class="i" id="mzc" type="password" inputmode="numeric"></div>
     <label class="f">Encargado (opcional)</label><input class="i" id="e" value="${esc(z?.encargado||'')}">
     <label class="check"><input type="checkbox" id="a" ${!z || z.activa ? 'checked' : ''}> Activa</label>
     <label class="check"><input type="checkbox" id="p" ${z?.principal ? 'checked' : ''}> Zona principal (se propone por defecto)</label>
@@ -1069,7 +1045,9 @@ function formZona(z) {
       catch(e) { toast(e.message || 'Sin conexión', 'err'); }
     };
   };
-  m.querySelector('#o').onclick = () => guardarAdmin('guardarZona', {id:z?.id, nombre:m.querySelector('#n').value, municipio:m.querySelector('#mu').value, encargado:m.querySelector('#e').value,
+  const cambioMz = () => Number(m.querySelector('#mz').value || 0) !== Number(z?.manzanas || 0);
+  m.querySelector('#mz').oninput = () => m.querySelector('#mzP').classList.toggle('hidden', !cambioMz());
+  m.querySelector('#o').onclick = () => cambioMz() && !m.querySelector('#mzc').value ? toast('Escribe tu clave para cambiar las manzanas', 'err') : guardarAdmin('guardarZona', {id:z?.id, manzanas:m.querySelector('#mz').value, pin:m.querySelector('#mzc').value.trim(), nombre:m.querySelector('#n').value, municipio:m.querySelector('#mu').value, encargado:m.querySelector('#e').value,
     activa:m.querySelector('#a').checked, principal:m.querySelector('#p').checked}, m);
 }
 
@@ -1291,6 +1269,222 @@ Vistas.reportePesaje = async () => {
     toast('✓ Reporte guardado', 'ok'); reemplazar('inicio'); sincronizar();
   };
 };
+
+/* ---------------- Reportes con gráficos ----------------
+   La hoja manda toda la temporada resumida una sola vez; las fechas y filtros se calculan en el teléfono (también sin señal).
+   Cada gráfico es un SVG: el mismo dibujo sirve para la pantalla y para el PDF. */
+const COLOR_ZONA = ['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#6a4ce2'], GRIS = '#8d8178', TINTA = '#2a201a', TINTA2 = '#6b5c50', RAYA = '#e7ddd0', ROJO = '#b8392b';
+const REPS = {resumen:'Resumen', dia:'Por día', zona:'Por zona', cortador:'Por cortador', asistencia:'Asistencia', cuadre:'Cuadre del café', destino:'Maquila y venta', costos:'Costos y pagos', pesador:'Por pesador'};
+const veCostos = () => puede('costos') || puede('usuarios');
+const num = n => (Math.round(Number(n||0)*10)/10).toLocaleString('en-US',{maximumFractionDigits:1});
+let UNI = {k:1, largo:'libras', corto:'lb'};   // unidad en que se ven los reportes; la hoja siempre guarda libras
+const UNIDADES = {lb:{k:1, largo:'libras', corto:'lb'}, qq:{k:100, largo:'quintales', corto:'qq'}};
+const pes = n => UNI.k === 1 ? num(n) : (Number(n||0)/UNI.k).toLocaleString('en-US',{maximumFractionDigits:2});
+const din = n => '$' + Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const masDias = (f, n) => { const [y,m,d] = f.split('-').map(Number); return hoyTxt(new Date(y, m-1, d+n)); };
+const cuantosDias = (a, b) => Math.round((new Date(b+'T12:00') - new Date(a+'T12:00')) / 864e5) + 1;
+const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+const fCorta = f => Number(f.slice(8)) + ' ' + MESES[Number(f.slice(5,7))-1];
+const suma = (a, f) => a.reduce((s, x) => s + f(x), 0);
+const agrupar = (a, clave, valor) => { const o = {}; a.forEach(x => { const k = clave(x); o[k] = (o[k]||0) + valor(x); }); return o; };
+const anchoTxt = (() => { const c = document.createElement('canvas').getContext('2d'); return (t, tam, peso=400) => { c.font = `${peso} ${tam}px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif`; return c.measureText(t).width; }; })();
+const recorta = (t, tam, max, peso) => { t = String(t); if (anchoTxt(t, tam, peso) <= max) return t; while (t.length > 1 && anchoTxt(t + '…', tam, peso) > max) t = t.slice(0, -1); return t.trim() + '…'; };
+
+/* Lienzo: acumula piezas de SVG y lleva la altura */
+function lienzo(w) {
+  const o = []; const L = {w, y:0,
+    txt(t, x, y, tam=13, op={}) { o.push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${tam}" font-weight="${op.p||400}" fill="${op.c||TINTA}" text-anchor="${op.a||'start'}">${esc(t)}</text>`); },
+    caja(x, y, an, al, c, t, r=0) { if (an > 0 && al > 0) o.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${an.toFixed(1)}" height="${al.toFixed(1)}" rx="${r}" fill="${c}"${t ? ` data-t="${esc(t)}"` : ''}/>`); },
+    barraH(x, y, an, al, c, t) { const r = Math.min(4, an); if (an > 0) o.push(`<path d="M${x.toFixed(1)} ${y}h${(an-r).toFixed(1)}q${r} 0 ${r} ${r}v${al-2*r}q0 ${r} ${-r} ${r}h${(-an+r).toFixed(1)}z" fill="${c}"${t ? ` data-t="${esc(t)}"` : ''}/>`); },
+    barraV(x, y, an, al, c, t) { const r = Math.min(4, al, an/2); if (al > 0) o.push(`<path d="M${x.toFixed(1)} ${(y+al).toFixed(1)}v${(-al+r).toFixed(1)}q0 ${-r} ${r} ${-r}h${(an-2*r).toFixed(1)}q${r} 0 ${r} ${r}v${(al-r).toFixed(1)}z" fill="${c}"${t ? ` data-t="${esc(t)}"` : ''}/>`); },
+    linea(x1, y1, x2, y2, c=RAYA, g=1, guion='') { o.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${c}" stroke-width="${g}"${guion ? ` stroke-dasharray="${guion}"` : ''}/>`); },
+    leyenda(items) { let x = 0; L.y += 16; items.forEach(([n, c]) => { const an = 18 + anchoTxt(n, 12.5) + 14; if (x + an > w && x) { x = 0; L.y += 19; } L.caja(x, L.y - 10, 11, 11, c, '', 3); L.txt(n, x + 16, L.y, 12.5, {c:TINTA2}); x += an; }); L.y += 8; },
+    nota(t) { const pal = t.split(' '); let l = ''; pal.forEach(p => { if (anchoTxt(l + ' ' + p, 12.5) > w && l) { L.y += 17; L.txt(l, 0, L.y, 12.5, {c:TINTA2}); l = p; } else l = l ? l + ' ' + p : p; }); L.y += 17; L.txt(l, 0, L.y, 12.5, {c:TINTA2}); L.y += 4; },
+    fin() { const h = Math.ceil(L.y + 4); return {h, svg:`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" role="img">${o.join('')}</svg>`}; }};
+  return L;
+}
+const topeEje = m => { if (m <= 0) return 1; const p = 10 ** Math.floor(Math.log10(m)); return [1,1.5,2,3,4,5,6,8,10].map(k => k*p).find(v => v >= m); };
+
+/* Datos ya filtrados por fecha, zona y cortador */
+function datosRep(D, F) {
+  const Z = D.zonas, zi = f => Z[f[1]] || {n:'Sin zona', k:99}, color = z => COLOR_ZONA[z.k] || GRIS;
+  const pasa = f => (!F.zona || zi(f).id === F.zona) && (!F.cort || f[2] === F.cort);
+  const filas = D.filas.filter(f => f[0] >= F.desde && f[0] <= F.hasta && pasa(f));
+  const n = cuantosDias(F.desde, F.hasta), a2 = masDias(F.desde, -1), a1 = masDias(F.desde, -n);
+  return {D, F, filas, antes:D.filas.filter(f => f[0] >= a1 && f[0] <= a2 && pasa(f)), nDias:n, zi, color,
+    env:D.env.filter(e => e.f >= F.desde && e.f <= F.hasta), pes:D.pes.filter(p => p[0] >= F.desde && p[0] <= F.hasta), nombre:id => D.cort[id] || id};
+}
+const zonasEn = d => { const v = {}; d.filas.forEach(f => { const z = d.zi(f); v[z.n] = z; }); return Object.values(v).sort((a, b) => a.k - b.k); };
+
+const Bloques = {
+  resumen(d, w) {
+    const L = lienzo(w), lbs = suma(d.filas, f => f[3]), dias = new Set(d.filas.map(f => f[0])).size, gente = new Set(d.filas.map(f => f[2])).size;
+    L.y = 40; L.txt(pes(lbs), 0, L.y, 40, {p:750}); L.txt(UNI.largo + ' de café', anchoTxt(pes(lbs), 40, 750) + 9, L.y, 15, {c:TINTA2});
+    const ant = suma(d.antes, f => f[3]);
+    if (ant) { const dif = Math.round((lbs - ant)*10)/10; L.y += 24; L.txt(dif === 0 ? 'Igual que el periodo anterior' : `${dif > 0 ? '▲' : '▼'} ${pes(Math.abs(dif))} ${UNI.largo} ${dif > 0 ? 'más' : 'menos'} que ${d.nDias === 1 ? 'el día anterior' : `los ${d.nDias} días anteriores`}`, 0, L.y, 13.5, {p:600}); }
+    const t = [UNI.k === 1 ? [num(lbs/100), 'quintales'] : [num(lbs), 'libras'], [num(dias), dias === 1 ? 'día de corte' : 'días de corte'], [num(gente), gente === 1 ? 'cortador' : 'cortadores'], [pes(dias ? lbs/dias : 0), UNI.largo + ' por día de corte']];
+    if (d.D.costos) t.push([din(suma(d.filas, f => f[5])), 'pago a cortadores']);
+    const col = w > 420 ? 3 : 2, an = w / col; L.y += 12;
+    t.forEach((x, i) => { const y = L.y + Math.floor(i/col)*56, cx = (i%col)*an; L.linea(cx, y + 4, cx + an - 14, y + 4); L.txt(x[0], cx, y + 32, 22, {p:700}); L.txt(x[1], cx, y + 49, 12.5, {c:TINTA2}); });
+    L.y += Math.ceil(t.length/col)*56; return [L.fin()];
+  },
+  dia(d, w) {
+    const L = lienzo(w), fs = d.filas.map(f => f[0]).sort(), zs = zonasEn(d); let gr = [];
+    const ini = fs[0], fin = fs.at(-1), porSemana = cuantosDias(ini, fin) > 31;
+    if (porSemana) for (let f = ini; f <= fin; f = masDias(f, 7)) gr.push({a:f, b:masDias(f, 6), et:fCorta(f)}); else for (let f = ini; f <= fin; f = masDias(f, 1)) gr.push({a:f, b:f, et:fCorta(f)});
+    gr.forEach(g => { const r = d.filas.filter(f => f[0] >= g.a && f[0] <= g.b); g.z = agrupar(r, f => d.zi(f).n, f => f[3]); g.t = suma(r, f => f[3]); });
+    if (porSemana) L.nota('Cada barra es una semana, desde la fecha que se indica.');
+    if (zs.length > 1) L.leyenda(zs.map(z => [z.n, d.color(z)]));
+    const max = topeEje(Math.max(...gr.map(g => g.t))), izq = 44, alto = 170, y0 = L.y + 22 + alto, esc1 = alto / max, paso = (w - izq) / gr.length, an = Math.min(24, Math.max(3, paso * .62));
+    [0, .5, 1].forEach(k => { L.linea(izq, y0 - alto*k, w, y0 - alto*k); L.txt(pes(max*k), izq - 6, y0 - alto*k + 4, 11.5, {a:'end', c:TINTA2}); });
+    const con = gr.filter(g => g.t), prom = suma(con, g => g.t) / con.length, cada = Math.ceil(44 / paso), mayor = Math.max(...gr.map(g => g.t));
+    gr.forEach((g, i) => { const x = izq + paso*i + (paso - an)/2; let y = y0; const pon = zs.filter(z => g.z[z.n]);
+      pon.forEach((z, j) => { const h = g.z[z.n]*esc1, ult = j === pon.length-1, t = `${porSemana ? 'Semana del ' : ''}${g.et} · ${z.n}: ${pes(g.z[z.n])} ${UNI.corto}${pon.length > 1 ? ` (total ${pes(g.t)})` : ''}`; const real = Math.max(1, h - (ult ? 0 : 2)); ult ? L.barraV(x, y - h, an, h, d.color(z), t) : L.caja(x, y - real, an, real, d.color(z), t); y -= h; });
+      if (g.t && (paso >= 40 || g.t === mayor)) L.txt(pes(g.t), x + an/2, y0 - g.t*esc1 - 5, 11.5, {a:'middle', p:650});
+      if (i % cada === 0) L.txt(g.et, x + an/2, y0 + 17, 11.5, {a:'middle', c:TINTA2}); });
+    if (con.length > 1) L.linea(izq, y0 - prom*esc1, w, y0 - prom*esc1, TINTA2, 1.5, '6 4');
+    L.y = y0 + 22; if (con.length > 1) L.nota(`Línea punteada: promedio de ${pes(prom)} ${UNI.largo} por ${porSemana ? 'semana' : 'día de corte'}.`); return [L.fin()];
+  },
+  zona(d, w) {
+    const L = lienzo(w), zs = zonasEn(d), v = agrupar(d.filas, f => d.zi(f).n, f => f[3]), tot = suma(d.filas, f => f[3]); zs.sort((a, b) => v[b.n] - v[a.n]); const max = v[zs[0].n];
+    zs.forEach(z => { L.y += 20; L.txt(recorta(z.n, 14.5, w - 130, 600), 0, L.y, 14.5, {p:600}); L.txt(pes(v[z.n]) + ' ' + UNI.largo, w, L.y, 14.5, {a:'end', p:700});
+      L.barraH(0, L.y + 8, v[z.n]/max*w, 16, d.color(z), `${z.n}: ${pes(v[z.n])} ${UNI.corto}`); L.y += 41;
+      L.txt(`${num(v[z.n]/tot*100)}% del total${z.mz ? ` · ${pes(v[z.n]/z.mz)} ${UNI.largo} por manzana (${num(z.mz)} mz)` : ''}`, 0, L.y, 12.5, {c:TINTA2}); L.y += 8; });
+    if (zs.some(z => !z.mz)) L.nota('Para ver la producción por manzana, anota el área en Zonas.'); return [L.fin()];
+  },
+  cortador(d, w, n, porParte=1e9) {
+    const zs = zonasEn(d), g = {}; d.filas.forEach(f => { const c = g[f[2]] = g[f[2]] || {id:f[2], t:0, z:{}, d:new Set()}; const z = d.zi(f).n; c.t += f[3]; c.z[z] = (c.z[z]||0) + f[3]; c.d.add(f[0]); });
+    const l = Object.values(g).sort((a, b) => b.t - a.t), max = l[0].t, ver = l.slice(0, n), partes = [];
+    for (let i = 0; i < ver.length; i += porParte) { const L = lienzo(w); if (zs.length > 1) L.leyenda(zs.map(z => [z.n, d.color(z)]));
+      ver.slice(i, i + porParte).forEach((c, j) => { L.y += 18; L.txt(recorta(`${i+j+1}. ${d.nombre(c.id)}`, 14, w - 100, 600), 0, L.y, 14, {p:600}); L.txt(pes(c.t) + ' ' + UNI.corto, w, L.y, 14, {a:'end', p:700});
+        let x = 0; const pon = zs.filter(z => c.z[z.n]); pon.forEach((z, k) => { const an = c.z[z.n]/max*w, ult = k === pon.length-1, t = `${d.nombre(c.id)} · ${z.n}: ${pes(c.z[z.n])} ${UNI.corto}`; ult ? L.barraH(x, L.y + 7, an, 12, d.color(z), t) : L.caja(x, L.y + 7, Math.max(1, an - 2), 12, d.color(z), t); x += an; });
+        L.y += 34; L.txt(`${c.d.size} ${c.d.size === 1 ? 'día' : 'días'} · ${pes(c.t/c.d.size)} ${UNI.largo} por día trabajado`, 0, L.y, 12, {c:TINTA2}); L.y += 6; }); partes.push(L.fin()); }
+    partes.total = l.length; return partes;
+  },
+  asistencia(d, w, n, porParte=1e9) {
+    const dias = [...new Set(d.filas.map(f => f[0]))].sort(), izq = Math.min(130, w*.34), cab = Math.max(1, Math.min(dias.length, Math.floor((w - izq) / 24))), vis = dias.slice(-cab), paso = Math.min(44, (w - izq) / vis.length);
+    const g = {}; d.filas.forEach(f => { const c = g[f[2]] = g[f[2]] || {id:f[2], d:{}}; c.d[f[0]] = (c.d[f[0]]||0) + f[3]; });
+    const l = Object.values(g).sort((a, b) => Object.keys(b.d).length - Object.keys(a.d).length || d.nombre(a.id).localeCompare(d.nombre(b.id))), RAMPA = ['#cfe2fa','#8fbdf0','#4e97e6','#1f63b8','#123f7a'], max = Math.max(...l.flatMap(c => Object.values(c.d)));
+    const partes = [], ver = l.slice(0, n);
+    for (let i = 0; i < ver.length; i += porParte) { const L = lienzo(w);
+      if (!i) L.nota(`${dias.length > vis.length ? `Últimos ${vis.length} días de corte. ` : ''}Cada cuadro es un día trabajado; más oscuro es más café. Arriba, cuántas personas pesaron.`);
+      L.y += 18; vis.forEach((f, k) => { const cx = izq + paso*k + paso/2, p = l.filter(c => c.d[f]).length; L.txt(String(p), cx, L.y, 13, {a:'middle', p:700}); L.txt(paso >= 38 ? fCorta(f) : String(Number(f.slice(8))), cx, L.y + 15, 11, {a:'middle', c:TINTA2}); }); L.txt('Personas', 0, L.y, 12.5, {c:TINTA2}); L.y += 22;
+      ver.slice(i, i + porParte).forEach(c => { L.txt(recorta(d.nombre(c.id), 13, izq - 8), 0, L.y + 15, 13); vis.forEach((f, k) => { const v = c.d[f]; L.caja(izq + paso*k + 1, L.y, paso - 2, 20, v ? RAMPA[Math.min(4, Math.floor(v/max*5))] : '#f3eee6', `${d.nombre(c.id)} · ${fCorta(f)}: ${v ? pes(v) + ' ' + UNI.corto : 'no pesó'}`, 3); }); L.y += 23; }); partes.push(L.fin()); }
+    partes.total = l.length; return partes;
+  },
+  cuadre(d, w, n, porParte=1e9) {
+    const C = {corte:'#257de0', tal:'#f47230', rec:'#00b894'}, cor = agrupar(d.D.filas.filter(f => f[0] >= d.F.desde && f[0] <= d.F.hasta), f => f[0], f => f[3]), l = [];
+    Object.keys(cor).sort().reverse().forEach(f => { const e = d.env.filter(x => x.f === f), s = k => !e.length || e.some(x => x[k] == null) ? null : suma(e, x => x[k]); l.push({f, corte:cor[f], tal:s('neto'), rec:s('rec')}); });
+    const max = Math.max(...l.flatMap(x => [x.corte, x.tal||0, x.rec||0])), partes = [], ver = l.slice(0, n), av = d.D.aviso;
+    for (let i = 0; i < ver.length; i += porParte) { const L = lienzo(w); if (!i) L.nota(`Compara el café pesado a los cortadores con lo que dice el talonario y lo que recibió el beneficio. Avisa si la diferencia pasa de ${num(av)}%. Es de toda la finca.`);
+      L.leyenda([['Cortado', C.corte], ['Talonario', C.tal], ['Recibo del beneficio', C.rec]]);
+      ver.slice(i, i + porParte).forEach(x => { const con = x.rec ?? x.tal, dif = con == null ? null : Math.round((con - x.corte)*10)/10, pct = dif == null ? 0 : Math.abs(dif)/x.corte*100, mal = pct > av; L.y += 22; L.txt(fCorta(x.f), 0, L.y, 14.5, {p:700});
+        L.txt(dif == null ? 'Sin datos para comparar' : dif === 0 ? '✓ Cuadra' : `${mal ? '⚠ ' : '✓ '}${pes(Math.abs(dif))} ${UNI.corto} ${dif < 0 ? 'menos' : 'más'} (${num(pct)}%)`, w, L.y, 13, {a:'end', p:650, c:mal ? ROJO : TINTA}); L.y += 7;
+        [['Cortado', x.corte, C.corte], ['Talonario', x.tal, C.tal], ['Recibo', x.rec, C.rec]].forEach(([t, v, c]) => { if (v == null) L.txt(`${t}: falta`, 0, L.y + 12, 12, {c:TINTA2}); else { L.barraH(0, L.y + 2, v/max*(w - 74), 12, c, `${fCorta(x.f)} · ${t}: ${pes(v)} ${UNI.corto}`); L.txt(pes(v), v/max*(w - 74) + 6, L.y + 12.5, 12, {p:600}); } L.y += 17; }); }); partes.push(L.fin()); }
+    partes.total = l.length; return partes;
+  },
+  destino(d, w) {
+    const L = lienzo(w), con = d.env.filter(e => e.neto != null), m = suma(con.filter(e => e.maq), e => e.neto), v = suma(con.filter(e => !e.maq), e => e.neto), t = m + v, falta = d.env.length - con.length;
+    if (t) { const P = [['Maquila', m, '#257de0'], ['Venta al beneficio', v, '#f47230']]; let x = 0; L.y = 6; P.forEach(([n1, k, c], i) => { if (!k) return; const an = k/t*w - (i === 0 && v ? 2 : 0); L.caja(x, L.y, an, 28, c, `${n1}: ${pes(k)} ${UNI.corto}`, 4); if (an > 46) L.txt(num(k/t*100) + '%', x + 9, L.y + 19, 13, {c:i ? '#1a1410' : '#fff', p:700}); x += k/t*w; }); L.y += 34;
+      P.forEach(([n1, k, c]) => { L.y += 22; L.caja(0, L.y - 11, 12, 12, c, '', 3); L.txt(n1, 18, L.y, 14); L.txt(pes(k) + ' ' + UNI.largo, w, L.y, 14, {a:'end', p:700}); }); L.y += 8; L.linea(0, L.y, w, L.y); L.y += 20; L.txt('Total entregado', 0, L.y, 14, {p:600}); L.txt(pes(t) + ' ' + UNI.largo, w, L.y, 14, {a:'end', p:700}); L.y += 4; }
+    else L.nota('No hay talonarios leídos en estas fechas.');
+    if (falta) L.nota(`${falta === 1 ? 'Falta leer 1 talonario' : `Faltan leer ${falta} talonarios`}: su café no está en esta suma.`); return [L.fin()];
+  },
+  costos(d, w) {
+    const L = lienzo(w), pago = suma(d.filas, f => f[5]), lbs = suma(d.filas, f => f[3]), P = '#008a17', Q = '#f2a600'; L.y = 32; L.txt(din(pago), 0, L.y, 32, {p:750}); L.y += 20; L.txt(`por lo cortado en estas fechas${lbs ? ` · ${din(pago/lbs*100)} por quintal` : ''}`, 0, L.y, 13, {c:TINTA2}); L.y += 14;
+    const pl = d.D.pl.slice(0, 8), max = Math.max(1, ...pl.map(p => p.monto)); L.y += 14; L.txt('Planillas', 0, L.y, 14, {p:700}); L.leyenda([['Pagado', P], ['Por pagar', Q]]);
+    pl.forEach(p => { L.y += 20; L.txt(`${p.id} · ${p.abierta ? `desde ${fCorta(p.ini)} (abierta)` : `${fCorta(p.ini)} al ${fCorta(p.cie)}`}`, 0, L.y, 13.5, {p:600}); L.txt(din(p.monto), w, L.y, 13.5, {a:'end', p:700}); const a = p.pagado/max*w, b = (p.monto - p.pagado)/max*w;
+      if (b > 0) { if (a > 0) L.caja(0, L.y + 7, Math.max(1, a - 2), 14, P, `${p.id} pagado: ${din(p.pagado)}`); L.barraH(a, L.y + 7, b, 14, Q, `${p.id} por pagar: ${din(p.monto - p.pagado)}`); } else L.barraH(0, L.y + 7, a, 14, P, `${p.id} pagado: ${din(p.pagado)}`);
+      L.y += 36; L.txt(`Pagado ${din(p.pagado)} · Por pagar ${din(p.monto - p.pagado)}`, 0, L.y, 12, {c:TINTA2}); L.y += 6; }); L.nota('Las planillas se muestran completas, sin importar las fechas ni los filtros.'); return [L.fin()];
+  },
+  pesador(d, w) {
+    const L = lienzo(w), v = Object.entries(agrupar(d.pes, p => p[1], p => p[2])).sort((a, b) => b[1] - a[1]); if (!v.length) L.nota('Sin datos.'); else v.forEach(([n1, k]) => { L.y += 19; L.txt(recorta(n1, 14, w - 100, 600), 0, L.y, 14, {p:600}); L.txt(pes(k) + ' ' + UNI.corto, w, L.y, 14, {a:'end', p:700}); L.barraH(0, L.y + 7, k/v[0][1]*w, 14, '#257de0', `${n1}: ${pes(k)} ${UNI.corto}`); L.y += 26; }); return [L.fin()];
+  }
+};
+const LARGOS = {cortador:10, asistencia:12, cuadre:7}, SIN_FILTRO = ['cuadre','destino','costos','pesador'];
+const repsVisibles = () => Object.keys(REPS).filter(k => k !== 'costos' || veCostos());
+
+Vistas.reportes = async () => {
+  V(`${cabecera('Reportes')}<main><p class="muted center">Cargando…</p></main>`);
+  const F = S.filtroRep = S.filtroRep || {modo:'7', u:(await DB.get('repsUnidad')) || 'lb', zona:'', cort:'', ver:(await DB.get('repsElegidos')) || ['resumen','dia','zona','cortador']};
+  let D = null;
+  const rango = () => { const h = hoyTxt(); if (F.modo === 'hoy') F.desde = F.hasta = h; if (F.modo === '7') { F.desde = masDias(h, -6); F.hasta = h; } if (F.modo === 'planilla') { F.desde = D.periodo || h; F.hasta = h; } if (F.modo === 'temporada') { F.desde = D.filas.length ? D.filas.map(f => f[0]).sort()[0] : h; F.hasta = h; } };
+  const elegidos = () => repsVisibles().filter(k => F.ver.includes(k));
+  const sinDatos = (k, d) => k === 'destino' ? !d.env.length : k !== 'costos' && k !== 'pesador' && k !== 'cuadre' ? !d.filas.length : k === 'cuadre' ? !D.filas.some(f => f[0] >= F.desde && f[0] <= F.hasta) : false;
+  const pintar = () => {
+    rango(); const cont = $('#reps'); if (!cont) return; UNI = UNIDADES[F.u] || UNIDADES.lb; document.querySelectorAll('[data-u]').forEach(b => { b.classList.toggle('act', b.dataset.u === F.u); b.setAttribute('aria-pressed', b.dataset.u === F.u); }); const w = Math.min(496, cont.clientWidth - 32), d = datosRep(D, F);
+    document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('act', b.dataset.m === F.modo)); document.querySelectorAll('[data-k]').forEach(b => { const s = F.ver.includes(b.dataset.k); b.classList.toggle('act', s); b.setAttribute('aria-pressed', s); });
+    $('#rd').value = F.desde; $('#rh').value = F.hasta;
+    cont.innerHTML = elegidos().map(k => { const n = S.ver['rep_'+k] || LARGOS[k] || 0; let cuerpo;
+      if (sinDatos(k, d)) cuerpo = '<p class="muted" style="margin:0">No hay datos en estas fechas.</p>';
+      else { const p = Bloques[k](d, w, n || 1e9); cuerpo = p.map(x => x.svg).join('') + (n && p.total > n ? `<button class="btn sec chico" data-vm="${k}" style="margin-top:12px">Ver más (faltan ${p.total - n})</button>` : ''); }
+      return `<div class="card rep"><h2>${REPS[k]}</h2>${(F.zona || F.cort) && SIN_FILTRO.includes(k) ? '<p class="fresco" style="text-align:left;margin-bottom:6px">Toda la finca: no usa el filtro de zona ni cortador.</p>' : ''}${cuerpo}</div>`; }).join('') || '<div class="aviso amb">Elige arriba al menos un reporte.</div>';
+    cont.querySelectorAll('[data-vm]').forEach(b => b.onclick = () => { S.ver['rep_'+b.dataset.vm] = (S.ver['rep_'+b.dataset.vm] || LARGOS[b.dataset.vm]) + 20; pintar(); });
+    cont.onclick = e => { const t = e.target.dataset?.t; if (t) toast(t); };
+    $('#pdfR').disabled = $('#tgR').disabled = !elegidos().length;
+  };
+  const marco = () => {
+    const cs = Object.entries(D.cort).sort((a, b) => a[1].localeCompare(b[1], 'es'));
+    V(`${cabecera('Reportes', 'Toda la finca')}
+    <main>
+      <div class="card"><h2>Fechas</h2>
+        <div class="chips">${[['hoy','Hoy'],['7','7 días'],['planilla','Esta planilla'],['temporada','Temporada']].map(([m, t]) => `<button class="chip" data-m="${m}">${t}</button>`).join('')}</div>
+        <div class="row" style="margin-top:10px"><label class="f" style="margin:0">Desde<input class="i" id="rd" type="date" style="padding:10px;font-size:15px"></label><label class="f" style="margin:0">Hasta<input class="i" id="rh" type="date" max="${hoyTxt()}" style="padding:10px;font-size:15px"></label></div>
+        <div class="row" style="margin-top:10px"><select class="i" id="rz" style="padding:10px;font-size:15px;min-width:0"><option value="">Todas las zonas</option>${D.zonas.filter(z => z.id).map(z => `<option value="${esc(z.id)}">${esc(z.n)}</option>`).join('')}</select>
+          <select class="i" id="rc" style="padding:10px;font-size:15px;min-width:0"><option value="">Todos los cortadores</option>${cs.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join('')}</select></div></div>
+      <div class="card"><h2>Ver el peso en</h2><div class="chips"><button class="chip" data-u="lb">Libras</button><button class="chip" data-u="qq">Quintales</button></div>
+        <h2 style="margin-top:16px">Qué quieres ver</h2><div class="chips">${repsVisibles().map(k => `<button class="chip" data-k="${k}">${REPS[k]}</button>`).join('')}</div></div>
+      <div id="reps" style="display:flex;flex-direction:column;gap:14px"></div>
+      <div class="card"><h2>Guardar o compartir</h2><p class="muted" style="margin-top:0">Solo si lo necesitas. Sale lo mismo que ves en pantalla, con las listas completas.</p>
+        <button class="btn sec" id="pdfR">📄 Descargar PDF para guardar o imprimir</button><div style="height:10px"></div><button class="btn sec" id="tgR">📨 Enviar PDF a Telegram</button></div>
+      <p class="muted center">Solo cuenta lo que ya llegó a la hoja. Toca una barra para ver el dato.</p>
+    </main>`);
+    $('#rz').value = F.zona; $('#rc').value = F.cort;
+    document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { F.modo = b.dataset.m; pintar(); });
+    document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const k = b.dataset.k; F.ver = F.ver.includes(k) ? F.ver.filter(x => x !== k) : [...F.ver, k]; DB.set('repsElegidos', F.ver); pintar(); });
+    document.querySelectorAll('[data-u]').forEach(b => b.onclick = () => { F.u = b.dataset.u; DB.set('repsUnidad', F.u); pintar(); });
+    const fechas = quien => { const a = $('#rd').value, b = $('#rh').value; if (!a || !b) return; F.modo = 'libre'; F.desde = a; F.hasta = b; if (a > b) { if (quien === 'd') F.hasta = a; else F.desde = b; } pintar(); };
+    $('#rd').onchange = () => fechas('d'); $('#rh').onchange = () => fechas('h');
+    $('#rz').onchange = e => { F.zona = e.target.value; pintar(); }; $('#rc').onchange = e => { F.cort = e.target.value; pintar(); };
+    const hacer = () => pdfReporte(datosRep(D, F), elegidos().filter(k => !sinDatos(k, datosRep(D, F))));
+    $('#pdfR').onclick = async e => { const b = e.currentTarget, t = b.textContent; b.disabled = true; b.textContent = 'Preparando PDF…';
+      try { const r = await hacer(); bajarPDF(r.bytes, r.nombre); } catch(err) { toast('No se pudo crear el PDF', 'err'); } b.disabled = false; b.textContent = t; };
+    $('#tgR').onclick = async e => { const b = e.currentTarget, t = b.textContent;
+      if (!await confirmar('Enviar a Telegram', `Se mandará al grupo el PDF con: ${elegidos().map(k => REPS[k]).join(', ')}. ${F.desde === F.hasta ? 'Fecha: ' + fCorta(F.desde) : `Del ${fCorta(F.desde)} al ${fCorta(F.hasta)}`}.`, 'Sí, enviar', 'verde')) return;
+      b.disabled = true; b.textContent = 'Enviando…';
+      try { const r = await hacer(); let bin = ''; for (let i = 0; i < r.bytes.length; i += 8192) bin += String.fromCharCode(...r.bytes.subarray(i, i + 8192));
+        const x = await apiSesion({action:'telegramReporte', datos:{nombre:r.nombre, desde:F.desde, hasta:F.hasta, costos:elegidos().includes('costos') || (elegidos().includes('resumen') && D.costos), pdf:btoa(bin)}}); if (!x.ok) throw new Error(x.error); toast('✓ Reporte enviado a Telegram', 'ok'); }
+      catch(err) { toast(/fetch|abort/i.test(err.message) ? 'Necesitas señal para enviarlo' : err.message, 'err'); } b.disabled = false; b.textContent = t; };
+  };
+  await cargar('datosrep', {action:'datosReportes'}, r => { D = r; if (!$('#reps')) marco(); pintar(); }, async (e, vig) => {
+    if (e.servidor) return V(`${cabecera('Reportes')}<main><div class="aviso amb">${esc(e.message)}</div></main>`);
+    const t = totalesLocales((await DB.allRegs()).filter(x => x.fecha === hoyTxt())); if (!vig()) return;
+    V(`${cabecera('Reportes')}<main><div class="aviso amb">La primera vez, los reportes necesitan señal. Mientras tanto, esto es lo registrado en <b>este teléfono</b> hoy:</div>
+      <div class="kpis"><div class="kpi"><b>${lb(t.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${t.entregas}</b><small>entregas</small></div><div class="kpi"><b>${t.cortadores}</b><small>cortadores</small></div></div></main>`);
+  });
+};
+
+/* PDF tamaño carta hecho en el teléfono (funciona sin señal): cada página es una imagen de los mismos gráficos */
+async function pdfReporte(d, ks) {
+  const AN = 612, AL = 792, M = 46, W = AN - 2*M, K = 2.2, pag = []; let c, x, y;
+  const T = (t, px, py, tam, peso=400, col=TINTA, al='left') => { x.font = `${peso} ${tam}px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif`; x.fillStyle = col; x.textAlign = al; x.fillText(t, px, py); };
+  const nueva = () => { c = document.createElement('canvas'); c.width = AN*K; c.height = AL*K; x = c.getContext('2d'); x.scale(K, K); x.fillStyle = '#fff'; x.fillRect(0, 0, AN, AL); pag.push(c); y = M; };
+  nueva(); x.fillStyle = '#3b2a20'; x.fillRect(0, 0, AN, 74); T(S.cat?.config?.finca_nombre || 'Corte de Café', M, 34, 19, 700, '#fff');
+  const z = d.D.zonas.find(q => q.id === d.F.zona); T(`Reporte ${d.F.desde === d.F.hasta ? 'del ' + fechaLarga(d.F.desde) : 'del ' + fechaLarga(d.F.desde) + ' al ' + fechaLarga(d.F.hasta)}${z ? ' · ' + z.n : ''}${d.F.cort ? ' · ' + d.nombre(d.F.cort) : ''} · En ${UNI.largo}`, M, 56, 12, 400, '#fff'); y = 100;
+  for (const k of ks) { const partes = Bloques[k](d, W, 1e9, k === 'cortador' ? 12 : k === 'cuadre' ? 7 : 24);
+    for (let i = 0; i < partes.length; i++) { const p = partes[i]; if (y + 26 + p.h > AL - 40 && y > M) nueva(); T(REPS[k].toUpperCase() + (i ? ' (continúa)' : ''), M, y + 8, 12, 700, TINTA2); y += 18;
+      const im = new Image(); await new Promise((ok, mal) => { im.onload = ok; im.onerror = mal; im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(p.svg); }); const e = Math.min(1, (AL - 40 - y) / p.h); x.drawImage(im, M, y, W*e, p.h*e); y += p.h*e + 26; } }
+  const partes = [], pos = []; let largo = 0; const cod = new TextEncoder(), pon = b => { const u = typeof b === 'string' ? cod.encode(b) : b; partes.push(u); largo += u.length; }, obj = (n, f) => { pos[n] = largo; pon(`${n} 0 obj\n`); f(); pon('\nendobj\n'); };
+  pon('%PDF-1.4\n'); obj(1, () => pon('<</Type/Catalog/Pages 2 0 R>>')); obj(2, () => pon(`<</Type/Pages/Count ${pag.length}/Kids[${pag.map((_, i) => `${3+i*3} 0 R`).join(' ')}]>>`));
+  pag.forEach((cv, i) => { x = cv.getContext('2d'); T(`Página ${i+1} de ${pag.length} · Generado el ${fechaLarga(hoyTxt())} ${horaTxt()}`, AN/2, AL - 20, 9.5, 400, TINTA2, 'center'); const j = Uint8Array.from(atob(cv.toDataURL('image/jpeg', .88).split(',')[1]), q => q.charCodeAt(0)), n = 3 + i*3, s = `q ${AN} 0 0 ${AL} 0 0 cm /I Do Q`;
+    obj(n, () => pon(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${AN} ${AL}]/Resources<</XObject<</I ${n+1} 0 R>>>>/Contents ${n+2} 0 R>>`)); obj(n+1, () => { pon(`<</Type/XObject/Subtype/Image/Width ${cv.width}/Height ${cv.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>stream\n`); pon(j); pon('\nendstream'); }); obj(n+2, () => pon(`<</Length ${s.length}>>stream\n${s}\nendstream`)); });
+  const ref = largo, tot = 3 + pag.length*3; pon(`xref\n0 ${tot}\n0000000000 65535 f \n${Array.from({length:tot-1}, (_, i) => String(pos[i+1]).padStart(10,'0') + ' 00000 n \n').join('')}trailer<</Size ${tot}/Root 1 0 R>>\nstartxref\n${ref}\n%%EOF`);
+  const bytes = new Uint8Array(largo); let o = 0; partes.forEach(p => { bytes.set(p, o); o += p.length; }); return {bytes, nombre:`Reporte_${d.F.desde}_${d.F.hasta}.pdf`};
+}
+function bajarPDF(bytes, nombre) {
+  const url = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'})), a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000); toast('PDF descargado: ábrelo desde la notificación o Descargas para imprimir', 'ok');
+}
 
 /* ---------------- Recibos del beneficio (funciona sin señal) ----------------
    El beneficio entrega el recibo horas después del envío: aquí se completa la foto y las libras que recibió. */

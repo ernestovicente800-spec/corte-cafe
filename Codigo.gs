@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.6.4';
+var VERSION = '1.6.5';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -21,6 +21,7 @@ var ITER_HASH = 300;
 var PERMISOS = {
   registrar:  'Registrar pesadas',
   reportes:   'Ver reportes',
+  costos:     'Ver costos en reportes',
   cortadores: 'Cortadores',
   zonas:      'Zonas',
   periodos:   'Periodos y planilla',
@@ -32,7 +33,7 @@ var PERMISOS = {
 var HOJAS = {
   Config:     ['Clave', 'Valor', 'Descripción'],
   Tarifas:    ['Vigente desde', 'Tarifa por libra (US$)', 'Registrado por', 'Fecha de registro'],
-  Zonas:      ['ID', 'Nombre', 'Encargado', 'Activa', 'Principal', 'Municipio', 'Eliminada'],
+  Zonas:      ['ID', 'Nombre', 'Encargado', 'Activa', 'Principal', 'Municipio', 'Eliminada', 'Manzanas'],
   Cortadores: ['ID', 'Nombre', 'Teléfono', 'Zona habitual', 'Activo', 'Notas', 'Creado', 'DUI', 'Estado', 'Creado por'],
   Despachos:  ['ID despacho', 'Fecha', 'Peso real (lb)', 'Tara', 'Tara (lb)', 'Peso enviado (lb)', 'Transporte N°', 'Placa',
                'Licencia', 'Destino', 'Libras transporte', 'Tipo', 'Estado', 'Registrado por', 'Fecha de registro', 'Observación', 'Firma'],
@@ -186,7 +187,7 @@ function doPost(e) {
     if (a === 'ping') return json({ ok: true, version: VERSION });
     if (a === 'login') return json(apiLogin(req));
 
-    var LECTURA = { bootstrap: 1, resumen: 1, listar: 1, estadoPeriodo: 1, pdfDatos: 1, planilla: 1, telegramPlanilla: 1, logout: 1 };
+    var LECTURA = { bootstrap: 1, datosReportes: 1, telegramReporte: 1, resumen: 1, listar: 1, estadoPeriodo: 1, pdfDatos: 1, planilla: 1, telegramPlanilla: 1, logout: 1 };
     var ESCRITURA = { guardarCortador: 1, guardarZona: 1, eliminarZona: 1, guardarDestino: 1, aprobarCortador: 1, guardarConfig: 1, nuevaTarifa: 1, despacho: 1 };
     if (ESCRITURA[a]) borrarCache();
     var user = validarSesion(req.token);
@@ -197,6 +198,8 @@ function doPost(e) {
       case 'bootstrap':        return json(apiBootstrap(user));
       case 'sync':             return json(apiSync(user, req));
       case 'resumen':          return json(conPermiso(user, 'reportes', function () { return conMemoria('res_' + String(req.fecha || '').slice(0, 10), function () { return apiResumen(req.fecha); }); }));
+      case 'datosReportes':    return json(conPermiso(user, 'reportes', function () { var c = veCostos(user); return conMemoria('rep_' + (c ? 1 : 0), function () { return apiDatosReportes(c); }); }));
+      case 'telegramReporte':  return json(conPermiso(user, 'reportes', function () { return apiTelegramReporte(user, req.datos || {}); }));
       case 'listar':           return json(apiListar(user, req.tipo));
       case 'guardarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiGuardarCortador(user, req.datos); }));
       case 'guardarZona':      return json(conPermiso(user, 'zonas', function () { return apiGuardarZona(user, req.datos); }));
@@ -436,6 +439,45 @@ function apiResumen(fechaTxt) {
   return r;
 }
 
+function veCostos(user) { return user.permisos.indexOf('costos') >= 0 || user.permisos.indexOf('usuarios') >= 0; }
+
+/** Toda la temporada resumida por día, zona y cortador. La app filtra y dibuja en el teléfono. */
+function apiDatosReportes(costos) {
+  var zonas = leerZonas().map(function (z, i) { return { id: z.id, n: z.nombre, mz: z.manzanas, k: i }; }), iz = {}, porNombre = {};
+  zonas.forEach(function (z, i) { iz[z.id] = i; porNombre[z.n] = i; });
+  var cort = {}, act = {}; leerCortadores().forEach(function (c) { act[c.id] = c.nombre; });
+  var tar = leerTarifas(), g = {}, pes = {}, abierto = 0;
+  registrosNetos().forEach(function (r) {
+    var z = iz[r.zonaId]; if (z === undefined) z = porNombre[r.zona]; if (z === undefined) { z = zonas.length; zonas.push({ id: '', n: r.zona || 'Sin zona', mz: 0, k: z }); porNombre[r.zona] = z; }
+    var k = r.fecha + '|' + z + '|' + r.cortadorId, m = r.libras * tarifaDe(tar, r.fecha), x = g[k] = g[k] || [r.fecha, z, r.cortadorId, 0, 0, 0];
+    x[3] += r.libras; x[4]++; if (costos) x[5] += m; if (!r.periodo) abierto += m;
+    cort[r.cortadorId] = act[r.cortadorId] || r.cortador;
+    var p = r.fecha + '|' + r.usuario; pes[p] = (pes[p] || 0) + r.libras;
+  });
+  var tal = {}, rec = {}; filasDe('Talonarios', 20).forEach(function (f) { tal[f[0]] = f; }); filasDe('Recibos', 5).forEach(function (f) { rec[f[0]] = f; });
+  var env = filasDe('Reportes', 15).filter(function (f) { return f[0] && f[14] !== 'Anulado' && Number(f[11]) > 0; }).map(function (f) {
+    var t = tal[f[0]], r = rec[f[0]]; return { f: fmt(f[1]), env: Number(f[11]), neto: t && Number(t[16]) > 0 ? Number(t[16]) : null, rec: r && Number(r[4]) > 0 ? Number(r[4]) : null, maq: !!t && t[19] === DESTINO_MAQUILA };
+  });
+  var per = periodoAbierto(), pl = [];
+  if (costos) {
+    var pag = {}, tot = {}; filasDe('Planilla', 7).forEach(function (f) { tot[f[0]] = (tot[f[0]] || 0) + Number(f[5]); if (f[6] === 'Sí') pag[f[0]] = (pag[f[0]] || 0) + Number(f[5]); });
+    pl = filasDe('Periodos', 4).filter(function (f) { return f[0]; }).map(function (f) { var a = f[3] === 'Abierto'; return { id: f[0], ini: fmt(f[1]), cie: a ? '' : fmt(f[2]), abierta: a, monto: r2(a ? abierto : tot[f[0]]), pagado: r2(pag[f[0]]) }; }).reverse();
+  }
+  var av = leerConfig().aviso_cuadre;
+  return { ok: true, costos: costos, zonas: zonas, cort: cort, filas: Object.keys(g).map(function (k) { var x = g[k]; x[3] = r1(x[3]); x[5] = r2(x[5]); return x; }),
+    pes: Object.keys(pes).map(function (k) { var i = k.indexOf('|'); return [k.slice(0, i), k.slice(i + 1), r1(pes[k])]; }), env: env, pl: pl, aviso: av === undefined || av === '' ? 2 : Number(av), periodo: per ? fmt(per.inicio) : '' };
+}
+
+function apiTelegramReporte(user, d) {
+  if (d.costos && !veCostos(user)) return { ok: false, error: 'No tienes permiso para enviar costos.' };
+  if (!d.pdf || String(d.pdf).length > 12e6) return { ok: false, error: 'El PDF es demasiado grande. Elige menos reportes.' };
+  var blob = Utilities.newBlob(Utilities.base64Decode(d.pdf), 'application/pdf', String(d.nombre || 'Reporte.pdf').replace(/[^\w.-]/g, '_'));
+  var t = '📊 <b>Reporte de la finca</b>\n' + (d.desde === d.hasta ? 'Del ' + fechaSencilla(d.desde) : 'Del ' + fechaSencilla(d.desde) + ' al ' + fechaSencilla(d.hasta)) + '\nLo envía ' + htmlT(user.nombre) + '.';
+  if (!enviarTelegramPdf(blob, t)) return { ok: false, error: 'Telegram no está vinculado.' };
+  bitacora(user.usuario, 'Reporte a Telegram', d.desde + ' a ' + d.hasta);
+  return { ok: true };
+}
+
 /** Pesadas válidas (excluye las anuladas y las anulaciones). */
 function registrosNetos() {
   var sh = hoja('Registros');
@@ -445,7 +487,7 @@ function registrosNetos() {
   d.forEach(function (f) { if (f[3] === 'ANULACION') anuladas[f[9]] = true; });
   return d.filter(function (f) { return f[3] === 'PESADA' && !anuladas[f[0]]; })
     .map(function (f) {
-      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zona: f[7], libras: Number(f[8]), usuario: f[12], pesaje: f[16], periodo: f[17] };
+      return { id: f[0], fecha: fmt(f[1]), cortadorId: f[4], cortador: f[5], zonaId: f[6], zona: f[7], libras: Number(f[8]), usuario: f[12], pesaje: f[16], periodo: f[17] };
     });
 }
 
@@ -503,14 +545,19 @@ function apiGuardarZona(user, d) {
     var filas = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
     var id = d.id;
     var fila = [String(d.nombre).trim(), String(d.encargado || '').trim(), d.activa === false ? 'No' : 'Sí', d.principal ? 'Sí' : 'No', String(d.municipio || '').trim()];
+    var mz = d.manzanas === undefined ? null : d.manzanas === '' ? 0 : Number(d.manzanas), antesMz = 0;
+    if (mz !== null && !(mz >= 0 && mz < 1000)) return { ok: false, error: 'Manzanas no válidas.' };
+    leerZonas().forEach(function (z) { if (z.id === id) antesMz = z.manzanas; });
+    if (mz !== null && mz !== antesMz && hashPin(String(d.pin || ''), user.sal) !== user.hash) return { ok: false, error: 'Para cambiar las manzanas escribe tu clave correcta.' };
     if (d.principal && d.activa === false) return { ok: false, error: 'La zona principal debe estar activa.' };
     if (id) {
       var idx = filas.map(function (f) { return f[0]; }).indexOf(id);
       if (idx < 0) return { ok: false, error: 'Zona no encontrada.' };
       sh.getRange(idx + 2, 2, 1, 5).setValues([fila]);
+      if (mz !== null && mz !== antesMz) { sh.getRange(idx + 2, 8).setValue(mz || ''); bitacora(user.usuario, 'Cambiar manzanas', id + ': ' + antesMz + ' a ' + mz); }
     } else {
       id = siguienteId(filas.map(function (f) { return f[0]; }), 'Z', 2);
-      sh.appendRow([id].concat(fila).concat(['No']));
+      sh.appendRow([id].concat(fila).concat(['No', mz || '']));
     }
     if (d.principal) {   // solo una principal
       var todas = sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues();
@@ -560,7 +607,8 @@ function apiGuardarUsuario(user, d) {
 }
 
 function apiGuardarConfig(user, d) {
-  var permitidas = { finca_nombre: 1, temporada: 1, hora_reporte: 1, libras_max: 1 };
+  var permitidas = { finca_nombre: 1, temporada: 1, hora_reporte: 1, libras_max: 1, aviso_cuadre: 1 };
+  if (d.aviso_cuadre !== undefined && !(Number(d.aviso_cuadre) >= 0 && Number(d.aviso_cuadre) <= 50 && String(d.aviso_cuadre) !== '')) return { ok: false, error: 'Aviso del cuadre inválido (0 a 50).' };
   if (d.hora_reporte && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.hora_reporte)) return { ok: false, error: 'Hora inválida (usa formato 16:00).' };
   if (d.libras_max && !(Number(d.libras_max) > 0)) return { ok: false, error: 'Máximo de libras inválido.' };
   var sh = hoja('Config');
@@ -1364,9 +1412,9 @@ function leerConfig() {
 }
 
 function leerZonas() {
-  return filasDe('Zonas', 7).filter(function (f) { return f[0]; }).map(function (f) {
+  return filasDe('Zonas', 8).filter(function (f) { return f[0]; }).map(function (f) {
     return { id: f[0], nombre: f[1], encargado: f[2], activa: f[3] !== 'No' && f[6] !== 'Sí', principal: f[4] === 'Sí',
-      municipio: f[5] || '', eliminada: f[6] === 'Sí' };
+      municipio: f[5] || '', eliminada: f[6] === 'Sí', manzanas: Number(f[7]) || 0 };
   });
 }
 
@@ -1547,6 +1595,7 @@ function leerPendientes() {
         sh.getRange(i + 2, 14).setValue(res.resumen);
         p.deleteProperty(kInt);
       } catch (e) {
+        if (/^Gemini (429|5\d\d)/.test(e.message)) continue;   // Google saturado: no cuenta como intento, se prueba en el siguiente turno
         if (intentos + 1 >= 3) { sh.getRange(i + 2, 14).setValue('Error: ' + String(e.message).slice(0, 120)); p.deleteProperty(kInt); bitacora('Sistema', 'Error lectura IA', e.message); }
         else p.setProperty(kInt, String(intentos + 1));
       }
