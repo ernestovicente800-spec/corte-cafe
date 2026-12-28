@@ -88,6 +88,8 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
 .hidden{display:none!important}
 .foot{display:flex;gap:10px;padding:0 16px 22px}
 .tb{width:100%;border-collapse:collapse;font-size:14px}.tb th{text-align:left;color:var(--suave);font-weight:600;padding:9px 6px;border-bottom:2px solid var(--linea);cursor:pointer;white-space:nowrap}.tb td{padding:11px 6px;border-bottom:1px solid var(--linea)}.tb tr[data-id]{cursor:pointer}.tb tr[data-id]:active{background:#f6f0e7}
+.fresco{font-size:13px;color:var(--suave);text-align:center;margin:0}.fresco.sin{color:#7a5210;font-weight:600}
+.nueva{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:55;background:var(--cafe);color:#fff;border-radius:12px;padding:10px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 4px 14px rgba(0,0,0,.3)}.nueva span{flex:1}
 .link{background:none;border:0;color:var(--cafe2);text-decoration:underline;cursor:pointer;font-size:15px;padding:8px}
 </style>
 </head>
@@ -109,7 +111,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.6.2';
+const VERSION = '1.6.3';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -394,14 +396,15 @@ async function hashLocal(pin, sal) {
 /* ---------------- Estado ---------------- */
 const S = {
   apiUrl:null, demo:false, device:null, session:null, cat:null, zonaDia:null,
-  online:navigator.onLine, syncing:false, ultimaSync:null, pendientes:0, rechazados:0, pila:[]
+  online:navigator.onLine, syncing:false, ultimaSync:null, pendientes:0, rechazados:0, pila:[], turno:0, ver:{}, borr:null
 };
 
 /* ---------------- Comunicación con el servidor ---------------- */
 async function api(body) {
   if (S.demo) return Demo.call(body);
   if (!S.apiUrl) throw new Error('Sin servidor configurado');
-  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 25000);
+  const lenta = ['cerrarPeriodo','pdfDatos','telegramPlanilla'].includes(body.action) || (body.registros || []).some(r => r.tipo === 'REPORTE');
+  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), lenta ? 90000 : 25000);
   try {
     const r = await fetch(S.apiUrl, {method:'POST', body:JSON.stringify(body), headers:{'Content-Type':'text/plain;charset=utf-8'}, signal:ctl.signal, redirect:'follow'});
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -412,6 +415,65 @@ async function apiSesion(body) {
   const r = await api({...body, token:S.session?.token});
   if (r && r.error === 'SESION') { await sesionVencida(); throw new Error(r.mensaje); }
   return r;
+}
+
+/* ---------------- Pantallas al instante ----------------
+   Pinta primero lo último guardado en el teléfono y luego trae lo nuevo sin bloquear.
+   pintar(respuesta, viva): viva=false mientras los datos todavía no se confirman con la hoja. */
+async function traer(pedido) {
+  const r = await (typeof pedido === 'function' ? pedido() : apiSesion(pedido));
+  if (!r.ok) { const e = new Error(r.error); e.servidor = true; throw e; }
+  return r;
+}
+const claveVista = c => 'vista_' + (S.session?.user?.usuario || '') + '_' + c;
+async function cargar(clave, pedido, pintar, alFallar, sirve = () => true) {
+  const vig = vigente(), k = clave && claveVista(clave);
+  let g = k && !S.sinCopia ? await DB.get(k) : null; S.sinCopia = false;
+  if (!vig()) return;
+  if (g && !sirve(g.r)) g = null;
+  if (g) { pintar(g.r, false); frescura(g.en, 'act'); }
+  try {
+    const r = await traer(pedido), en = new Date().toISOString();
+    S.online = true; if (k) await DB.set(k, {r, en});
+    if (!vig()) return;
+    pintar(r, true); frescura(en, 'ok');
+  } catch(e) {
+    if (!e.servidor) S.online = false;
+    if (!vig()) return;
+    if (g && !e.servidor) { frescura(g.en, 'sin'); pintarEstado(); return; }
+    await alFallar(e, vig);
+  }
+}
+function frescura(en, modo) {
+  const m = $('#vista main'); if (!m) return;
+  let el = $('#fresco'); if (!el) { el = document.createElement('p'); el.id = 'fresco'; m.prepend(el); }
+  const d = new Date(en), h = (hoyTxt(d) === hoyTxt() ? '' : pad(d.getDate()) + '-' + pad(d.getMonth()+1) + ' ') + horaTxt(d);
+  el.className = 'fresco' + (modo === 'sin' ? ' sin' : ''); el.dataset.modo = modo;
+  el.textContent = modo === 'act' ? `Datos de las ${h} · actualizando…` : modo === 'sin' ? `Sin conexión: datos de las ${h}` : `Actualizado a las ${h}`;
+}
+/* Deja listas las pantallas más usadas mientras el usuario está en Inicio. */
+async function precargar() {
+  if (S.demo || !S.session?.token || S.precargando || Date.now() - (S.precarga || 0) < 600000) return;
+  S.precargando = true;
+  try {
+    const lista = [puede('reportes') && ['reportes', {action:'resumen', fecha:hoyTxt()}],
+      (puede('periodos') || puede('pagos')) && ['planilla', {action:'estadoPeriodo', datos:{corte:hoyTxt()}}],
+      puede('cortadores') && ['cortadores', {action:'listar', tipo:'cortadores'}]].filter(Boolean);
+    for (const [c, pedido] of lista) {
+      if (S.pila.at(-1)?.[0] !== 'inicio') return;
+      const k = claveVista(c), r = await traer(pedido); await DB.set(k, {r, en:new Date().toISOString()});
+    }
+    S.precarga = Date.now();
+  } catch(e) {} finally { S.precargando = false; }
+}
+/* Listas largas por partes: 30 filas y más al bajar. */
+const PAG = 30;
+const cuantas = clave => S.ver[clave] || PAG;
+const botonMas = (clave, total) => total > cuantas(clave) ? `<button class="btn sec mas" data-mas="${clave}" style="margin:10px 0">Ver más (faltan ${total - cuantas(clave)})</button>` : '';
+function enlazarMas(cont, repintar) {
+  const b = cont.querySelector('[data-mas]'); if (!b) return;
+  b.onclick = () => { b.onclick = null; S.ver[b.dataset.mas] = cuantas(b.dataset.mas) + PAG; repintar(); };
+  if ('IntersectionObserver' in window) { const o = new IntersectionObserver(x => { if (x.some(y => y.isIntersecting)) { o.disconnect(); if (b.isConnected) b.click(); } }); o.observe(b); }
 }
 
 /* ---------------- Sincronización ---------------- */
@@ -442,7 +504,7 @@ async function sincronizar(manual=false) {
       for (let i = 0; i < normales.length; i += 100) lotes.push(normales.slice(i, i+100));
       lista.filter(r => r.tipo === 'REPORTE').forEach(r => lotes.push([r]));
       for (const lote of lotes) {
-        const res = await api({action:'sync', token, registros:lote.map(limpiarParaEnvio)});
+        const res = await api({action:'sync', token, rev:S.cat?.rev, registros:lote.map(limpiarParaEnvio)});
         if (res.error === 'SESION') { cuentas[login].token = null; await DB.set('cuentas', cuentas); sinSesion.push(login); break; }
         if (!res.ok) throw new Error(res.error || 'Error al sincronizar');
         const ahora = new Date().toISOString();
@@ -457,7 +519,7 @@ async function sincronizar(manual=false) {
     }
     // Refrescar catálogos aunque no haya nada que enviar
     if (S.session?.token && !Object.keys(grupos).includes(S.session.user.usuario)) {
-      const res = await api({action:'sync', token:S.session.token, registros:[]});
+      const res = await api({action:'sync', token:S.session.token, rev:S.cat?.rev, registros:[]});
       if (res.ok) await guardarCatalogos(res);
       else if (res.error === 'SESION') await sesionVencida();
     }
@@ -469,21 +531,23 @@ async function sincronizar(manual=false) {
     S.online = false;
     if (manual) toast('No se pudo conectar. Los datos siguen guardados en el teléfono.', 'err');
   } finally {
-    S.syncing = false; await contar(); refrescarVista();
+    S.syncing = false; await contar(); refrescarVista(); if (S.online) precargar();
   }
 }
 function limpiarParaEnvio(r) {
   const {estado, motivoRechazo, enviadoEn, ...x} = r; return x;
 }
 async function guardarCatalogos(res) {
-  if (!res || !res.zonas) return;
-  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}};
+  if (!res || (!res.zonas && !res.sinCambios)) return;
+  if (res.zonas) {
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}, rev:res.rev||''};
   const pzl = await DB.get('pesaje');
   if (pzl && (res.pesajesAdmin || []).includes(pzl.id)) { await DB.set('pesaje', null); toast('El administrador cerró el pesaje de ' + pzl.zonaNombre + ' (' + fechaLarga(pzl.fecha) + ').'); if (S.pila.at(-1)?.[0] === 'inicio') render(); }
   (await DB.allRegs()).filter(r => r.tipo === 'CORTADOR' && r.estado !== 'enviado').forEach(r => {
     if (!S.cat.cortadores.some(c => c.id === r.cortadorId)) S.cat.cortadores.push({id:r.cortadorId,nombre:r.cortadorNombre,telefono:r.telefono||'',dui:r.dui||'',zonaId:r.zonaId,activo:true,estado:'Pendiente'});
   });
   await DB.set('catalogos', S.cat);
+  }
   if (res.user && S.session) {
     S.session.user = res.user; await DB.set('session', S.session);
     const cuentas = (await DB.get('cuentas')) || {};
@@ -499,11 +563,20 @@ async function sesionVencida() {
 }
 
 /* ---------------- Navegación ---------------- */
-function ir(nombre, ...args) { S.pila.push([nombre, args]); render(); }
-function atras() { S.pila.pop(); if (!S.pila.length) S.pila.push(['inicio',[]]); render(); }
-function reemplazar(nombre, ...args) { S.pila = [[nombre, args]]; render(); }
-function render() { const [n, a] = S.pila[S.pila.length-1]; window.scrollTo(0,0); Vistas[n](...a); }
-function refrescarVista() { const v = S.pila[S.pila.length-1]; if (v && ['inicio','hoy','pendientes'].includes(v[0])) render(); }
+const limpiarPantalla = () => { S.ver = {}; S.borr = null; };
+function ir(nombre, ...args) { limpiarPantalla(); S.pila.push([nombre, args]); render(); }
+function atras() { limpiarPantalla(); S.pila.pop(); if (!S.pila.length) S.pila.push(['inicio',[]]); render(); }
+function reemplazar(nombre, ...args) { limpiarPantalla(); S.pila = [[nombre, args]]; render(); }
+function render(mismoLugar=false) { const [n, a] = S.pila[S.pila.length-1]; S.turno++; if (!mismoLugar) window.scrollTo(0,0); return Vistas[n](...a); }
+/* Una pantalla lenta solo puede pintar si el usuario sigue en ella. */
+const vigente = () => { const t = S.turno; return () => t === S.turno; };
+function refrescarVista() {
+  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','hoy','pendientes'].includes(v[0])) return;
+  const f = document.activeElement;   // no mover la pantalla mientras elige zona o fecha
+  if (f && f.matches('#vista input, #vista select')) { S.refrescoPend = true; return; }
+  render(true);
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (S.refrescoPend) { S.refrescoPend = false; refrescarVista(); } }, 700));
 const puede = p => !!S.session?.user?.permisos?.includes(p);
 
 function cabecera(titulo, sub='', conAtras=true) {
@@ -624,12 +697,15 @@ const Vistas = {
 
   /* Inicio */
   async inicio() {
+    const vig = vigente();
     await contar();
     const u = S.session.user; const cfg = S.cat?.config || {};
     const zonas = (S.cat?.zonas || []).filter(z => z.activa);
     const zd = await zonaDelDia(); const pz = await DB.get('pesaje'); const rp = await DB.get('reportePendiente');
     const regsHoy = (await DB.allRegs()).filter(r => r.fecha === hoyTxt());
+    if (!vig()) return;
     const tot = totalesLocales(regsHoy);
+    const b = S.borr || {}, zSel = zonas.some(z => z.id === b.zona) ? b.zona : zd?.id;
     const tiles = [
       puede('registrar') && `<button class="tile main" onclick="ir('registrar')"><span class="ico">⚖️</span><div><b>Registrar pesada</b><small>${pz ? 'Pesaje: ' + esc(pz.zonaNombre) : 'Primero abre un pesaje'}</small></div></button>`,
       puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas de hoy</b><small>${lb(tot.libras)} · ${tot.entregas} entregas</small></div></button>`,
@@ -651,8 +727,8 @@ const Vistas = {
         ${pz.atrasado ? `<div class="aviso amb" style="margin-top:10px">Pesaje atrasado: las pesadas quedan con fecha <b>${fechaLarga(pz.fecha)}</b>.</div>` : pz.fecha !== hoyTxt() ? '<div class="aviso rojo" style="margin-top:10px">Este pesaje es de otro día. Ciérralo.</div>' : ''}
         <div class="center" style="margin-top:8px"><button class="link" id="anp">Anular este pesaje</button></div></div>`
       : `<div class="card"><h2>Abrir pesaje</h2>
-        <select class="i" id="zona">${zonas.map(z => `<option value="${z.id}" ${zd?.id===z.id?'selected':''}>${esc(z.nombre)}${z.municipio ? ' · ' + esc(z.municipio) : ''}</option>`).join('')}</select>
-        <label class="f">Fecha del pesaje</label><input class="i" id="fp" type="date" value="${hoyTxt()}" min="${hoyTxt(new Date(Date.now()-14*864e5))}" max="${hoyTxt()}">
+        <select class="i" id="zona">${zonas.map(z => `<option value="${z.id}" ${zSel===z.id?'selected':''}>${esc(z.nombre)}${z.municipio ? ' · ' + esc(z.municipio) : ''}</option>`).join('')}</select>
+        <label class="f">Fecha del pesaje</label><input class="i" id="fp" type="date" value="${b.fecha || hoyTxt()}" min="${hoyTxt(new Date(Date.now()-14*864e5))}" max="${hoyTxt()}">
         <div style="height:10px"></div><button class="btn verde" id="ap">Abrir pesaje</button></div>`}
       <div class="grid">${tiles}</div>
       <div class="card"><div class="row">
@@ -660,6 +736,8 @@ const Vistas = {
         <button class="btn verde chico" style="flex:0" id="sy">Sincronizar</button></div></div>
     </main>
     <div class="foot"><button class="btn sec" id="salir">Salir</button></div>`);
+    if ($('#zona')) $('#zona').onchange = e => { S.borr = {...S.borr, zona:e.target.value}; };
+    if ($('#fp')) $('#fp').onchange = e => { S.borr = {...S.borr, fecha:e.target.value}; };
     const ap = $('#ap'); if (ap) ap.onclick = () => abrirPesaje($('#zona').value, $('#fp').value || hoyTxt());
     const cp = $('#cp'); if (cp) cp.onclick = cerrarYReportar;
     const anp = $('#anp'); if (anp) anp.onclick = anularPesaje;
@@ -669,8 +747,9 @@ const Vistas = {
 
   /* Registrar pesada */
   async registrar(cortadorId=null) {
-    const zonas = (S.cat?.zonas || []).filter(z => z.activa);
+    const vig = vigente();
     const pz = await DB.get('pesaje');
+    if (!vig()) return;
     if (!pz) { toast('Primero abre un pesaje', 'err'); atras(); return; }
     const cortadores = (S.cat?.cortadores || []).filter(c => c.activo);
     const c = cortadores.find(x => x.id === cortadorId);
@@ -686,15 +765,17 @@ const Vistas = {
       const pintar = () => {
         const q = norm($('#q').value);
         const hoy = S._hoyPorCortador || {};
-        const lista = cortadores.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q)).slice(0, 60);
-        $('#res').innerHTML = lista.length ? lista.map(x => `<div class="item tap" data-id="${x.id}">
+        const lista = cortadores.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q));
+        $('#res').innerHTML = lista.length ? lista.slice(0, cuantas('registrar')).map(x => `<div class="item tap" data-id="${x.id}">
           <div class="t"><b>${esc(x.nombre)}</b><small>${esc(x.id)}</small></div>
-          ${x.estado === 'Pendiente' ? '<span class="tag pend">pendiente</span>' : ''}${hoy[x.id] ? `<span class="tag ok">${lb(hoy[x.id])} hoy</span>` : ''}</div>`).join('')
+          ${x.estado === 'Pendiente' ? '<span class="tag pend">pendiente</span>' : ''}${hoy[x.id] ? `<span class="tag ok">${lb(hoy[x.id])} hoy</span>` : ''}</div>`).join('') + botonMas('registrar', lista.length)
           : '<p class="muted center">Sin resultados</p>';
         $('#res').querySelectorAll('.item').forEach(el => el.onclick = () => { S.pila[S.pila.length-1] = ['registrar',[el.dataset.id]]; render(); });
+        enlazarMas($('#res'), pintar);
       };
       S._hoyPorCortador = porCortador((await DB.allRegs()).filter(r => r.fecha === pz.fecha));
-      $('#q').oninput = pintar; pintar(); $('#q').focus(); $('#nc').onclick = formCortadorRapido; $('#cerrarP').onclick = cerrarYReportar;
+      if (!vig()) return;
+      $('#q').oninput = () => { S.ver = {}; pintar(); }; pintar(); $('#q').focus(); $('#nc').onclick = formCortadorRapido; $('#cerrarP').onclick = cerrarYReportar;
       return;
     }
     const hoyC = (S._hoyPorCortador || {})[c.id] || 0;
@@ -735,7 +816,9 @@ const Vistas = {
 
   /* Pesadas de hoy en este teléfono */
   async hoy(fecha=hoyTxt()) {
+    const vig = vigente();
     const regs = (await DB.allRegs()).filter(r => r.fecha === fecha).sort((a,b) => a.creado < b.creado ? 1 : -1);
+    if (!vig()) return;
     const anuladas = new Set(regs.filter(r => r.tipo === 'ANULACION').map(r => r.anulaA));
     const pesadas = regs.filter(r => r.tipo === 'PESADA');
     const tot = totalesLocales(regs);
@@ -748,26 +831,32 @@ const Vistas = {
       <div class="kpis"><div class="kpi"><b>${lb(tot.libras).replace(' lb','')}</b><small>libras</small></div>
         <div class="kpi"><b>${tot.entregas}</b><small>entregas</small></div><div class="kpi"><b>${tot.cortadores}</b><small>cortadores</small></div></div>
       ${Object.keys(zonasTot).length > 1 ? `<div class="card"><h2>Total por zona</h2>${Object.entries(zonasTot).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>` : ''}
-      <div class="chips"><button class="chip act" id="tabE">Entregas</button><button class="chip" id="tabC">Por cortador</button></div>
-      <div class="card" style="padding:4px 14px" id="listaE">
-        ${pesadas.length ? pesadas.map(r => `<div class="item ${anuladas.has(r.id)?'anulado':''}">
+      <div class="chips"><button class="chip" id="tabE">Entregas</button><button class="chip" id="tabC">Por cortador</button></div>
+      <div class="card" style="padding:4px 14px" id="listaH"></div>
+    </main>`);
+    const porC = Object.entries(pc).sort((a,b)=>b[1]-a[1]);
+    const pintar = () => {
+      const c = !!S.ver.porCortador, el = $('#listaH');
+      $('#tabE').classList.toggle('act', !c); $('#tabC').classList.toggle('act', c);
+      el.innerHTML = c ? porC.slice(0, cuantas('hoyC')).map(([id,v]) => `<div class="item"><div class="t"><b>${esc(nombres[id])}</b><small>${id}</small></div><span class="n">${lb(v)}</span></div>`).join('') + botonMas('hoyC', porC.length) || '<p class="muted center">Sin datos</p>'
+        : pesadas.slice(0, cuantas('hoyE')).map(r => `<div class="item ${anuladas.has(r.id)?'anulado':''}">
           <div class="t"><b>${esc(r.cortadorNombre)}</b><small>${r.hora} · ${esc(r.zonaNombre)} · ${esc(r.usuarioNombre.split(' ')[0])}</small><br>${anuladas.has(r.id) ? '<span class="tag gris">eliminada</span>' : tag(r)}</div>
           <span class="n">${lb(r.libras)}</span>
           ${!anuladas.has(r.id) && puede('registrar') ? `<button class="btn sec chico" style="flex:0" data-anular="${r.id}">✕</button>` : ''}
-        </div>`).join('') : '<p class="muted center">Todavía no hay pesadas hoy.</p>'}
-      </div>
-      <div class="card hidden" style="padding:4px 14px" id="listaC">
-        ${Object.entries(pc).sort((a,b)=>b[1]-a[1]).map(([id,v]) => `<div class="item"><div class="t"><b>${esc(nombres[id])}</b><small>${id}</small></div><span class="n">${lb(v)}</span></div>`).join('') || '<p class="muted center">Sin datos</p>'}
-      </div>
-    </main>`);
-    $('#tabE').onclick = () => { $('#tabE').classList.add('act'); $('#tabC').classList.remove('act'); $('#listaE').classList.remove('hidden'); $('#listaC').classList.add('hidden'); };
-    $('#tabC').onclick = () => { $('#tabC').classList.add('act'); $('#tabE').classList.remove('act'); $('#listaC').classList.remove('hidden'); $('#listaE').classList.add('hidden'); };
-    document.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anular(regs.find(r => r.id === b.dataset.anular)));
+        </div>`).join('') + botonMas('hoyE', pesadas.length) || '<p class="muted center">Todavía no hay pesadas hoy.</p>';
+      el.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anular(regs.find(r => r.id === b.dataset.anular)));
+      enlazarMas(el, pintar);
+    };
+    $('#tabE').onclick = () => { S.ver.porCortador = 0; pintar(); };
+    $('#tabC').onclick = () => { S.ver.porCortador = 1; pintar(); };
+    pintar();
   },
 
   /* Pendientes y problemas */
   async pendientes() {
+    const vig = vigente();
     const regs = (await DB.allRegs()).filter(r => r.estado !== 'enviado').sort((a,b) => a.creado < b.creado ? -1 : 1);
+    if (!vig()) return;
     const rech = regs.filter(r => r.estado === 'rechazado'), pend = regs.filter(r => r.estado === 'pendiente');
     const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado), PAGO:'Pago · ' + esc(r.cortadorNombre) + ' · ' + usd(r.monto)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
     V(`${cabecera('Pendientes')}
@@ -788,22 +877,14 @@ const Vistas = {
     });
     document.querySelectorAll('[data-des]').forEach(b => b.onclick = async () => {
       if (!await confirmar('Descartar registro', 'Este registro nunca llegó a la hoja. Si lo descartas, se elimina del teléfono.', 'Descartar')) return;
-      await DB.delReg(b.dataset.des); await contar(); render();
+      await DB.delReg(b.dataset.des); if (S.cat) { S.cat.rev = ''; await DB.set('catalogos', S.cat); } await contar(); render();
     });
   },
 
   /* Reportes */
   async reportes() {
     V(`${cabecera('Reportes', fechaLarga(hoyTxt()))}<main><p class="muted center">Cargando…</p></main>`);
-    let r;
-    try { r = await apiSesion({action:'resumen', fecha:hoyTxt()}); if (!r.ok) throw new Error(r.error); S.online = true; }
-    catch(e) {
-      S.online = false;
-      const t = totalesLocales((await DB.allRegs()).filter(x => x.fecha === hoyTxt()));
-      V(`${cabecera('Reportes')}<main><div class="aviso amb">Los reportes de toda la finca necesitan señal. Mientras tanto, esto es lo registrado en <b>este teléfono</b> hoy:</div>
-        <div class="kpis"><div class="kpi"><b>${lb(t.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${t.entregas}</b><small>entregas</small></div><div class="kpi"><b>${t.cortadores}</b><small>cortadores</small></div></div></main>`);
-      return;
-    }
+    await cargar('reportes', {action:'resumen', fecha:hoyTxt()}, r => {
     const filas = o => Object.entries(o).sort((a,b)=>b[1]-a[1]);
     const maxZ = Math.max(1, ...Object.values(r.hoy.porZona));
     V(`${cabecera('Reportes', 'Toda la finca · ' + fechaLarga(r.fecha))}
@@ -819,60 +900,67 @@ const Vistas = {
         ${filas(r.acumulado.porZona).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>
       <p class="muted center">Solo cuenta lo que ya llegó a la hoja. Lo pendiente en los teléfonos se suma al sincronizar.</p>
     </main>`);
+    }, async (e, vig) => {
+      if (e.servidor) return V(`${cabecera('Reportes')}<main><div class="aviso amb">${esc(e.message)}</div></main>`);
+      const t = totalesLocales((await DB.allRegs()).filter(x => x.fecha === hoyTxt()));
+      if (!vig()) return;
+      V(`${cabecera('Reportes')}<main><div class="aviso amb">Los reportes de toda la finca necesitan señal. Mientras tanto, esto es lo registrado en <b>este teléfono</b> hoy:</div>
+        <div class="kpis"><div class="kpi"><b>${lb(t.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${t.entregas}</b><small>entregas</small></div><div class="kpi"><b>${t.cortadores}</b><small>cortadores</small></div></div></main>`);
+    }, r => r.fecha === hoyTxt());
   },
 
   /* Cortadores */
   async cortadores() {
     S._ord = S._ord || 'nombre';
-    await listaAdmin('cortadores', 'Cortadores', 'Nuevo cortador', items => {
-      const k = S._ord;
-      const v = c => k === 'zona' ? nombreZona(c.zonaId) : k === 'estado' ? (c.estado === 'Pendiente' ? '0' : c.activo ? '1' : '2') : String(c[k] || '');
-      const filas = [...items].sort((a, b) => v(a).localeCompare(v(b), 'es', {numeric:true}));
-      const th = (key, t) => `<th data-ord="${key}">${t}${k === key ? ' ▾' : ''}</th>`;
-      return [`<table class="tb"><thead><tr>${th('id','N°')}${th('nombre','Nombre y apellido')}</tr></thead><tbody>
-        ${filas.map(c => `<tr data-id="${c.id}"><td style="width:72px">${esc(c.id)}</td><td><b>${esc(c.nombre)}</b>${c.estado === 'Pendiente' ? ' <span class="tag pend">pendiente</span>' : c.activo ? '' : ' <span class="tag gris">inactivo</span>'}</td></tr>`).join('')}
-      </tbody></table>`];
+    await listaAdmin('cortadores', 'Cortadores', 'Nuevo cortador', {
+      preparar: items => {
+        const k = S._ord, v = c => String(c[k] || '');
+        return [...items].sort((a, b) => v(a).localeCompare(v(b), 'es', {numeric:true}));
+      },
+      fila: c => `<tr data-id="${c.id}"><td style="width:72px">${esc(c.id)}</td><td><b>${esc(c.nombre)}</b>${c.estado === 'Pendiente' ? ' <span class="tag pend">pendiente</span>' : c.activo ? '' : ' <span class="tag gris">inactivo</span>'}</td></tr>`,
+      marco: filas => { const th = (key, t) => `<th data-ord="${key}">${t}${S._ord === key ? ' ▾' : ''}</th>`;
+        return `<table class="tb"><thead><tr>${th('id','N°')}${th('nombre','Nombre y apellido')}</tr></thead><tbody>${filas}</tbody></table>`; }
     }, formCortador, true);
-    const enlazar = () => document.querySelectorAll('[data-ord]').forEach(t => t.onclick = e => { e.stopPropagation(); S._ord = t.dataset.ord; const q = $('#q')?.value; Vistas.cortadores().then(() => { if (q) { $('#q').value = q; $('#q').dispatchEvent(new Event('input')); } }); });
-    enlazar(); $('#q') && $('#q').addEventListener('input', () => setTimeout(enlazar));
   },
   async zonas() {
-    await listaAdmin('zonas', 'Zonas', 'Nueva zona', items => items.filter(z => !z.eliminada).map(z =>
+    await listaAdmin('zonas', 'Zonas', 'Nueva zona', { preparar: items => items.filter(z => !z.eliminada), fila: z =>
       `<div class="item tap" data-id="${z.id}"><div class="t"><b>${esc(z.nombre)}</b><small>${z.id}${z.municipio ? ' · ' + esc(z.municipio) : ''}${z.encargado ? ' · ' + esc(z.encargado) : ''}</small></div>
-      ${z.principal ? '<span class="tag ok">principal</span>' : ''}${z.activa ? '' : '<span class="tag gris">inactiva</span>'}</div>`), formZona);
+      ${z.principal ? '<span class="tag ok">principal</span>' : ''}${z.activa ? '' : '<span class="tag gris">inactiva</span>'}</div>` }, formZona);
   },
   async usuarios() {
-    await listaAdmin('usuarios', 'Usuarios', 'Nuevo usuario', items => items.map(u =>
+    await listaAdmin('usuarios', 'Usuarios', 'Nuevo usuario', { fila: u =>
       `<div class="item tap" data-id="${u.id}"><div class="t"><b>${esc(u.nombre)}</b><small>${esc(u.usuario)} · ${u.permisos.length === 8 ? 'Acceso total' : u.permisos.map(p=>PERM_NOMBRES[p]).join(', ') || 'Sin permisos'}</small></div>
-      ${u.activo ? '' : '<span class="tag gris">inactivo</span>'}${u.recibeReportes ? '<span class="tag ok">📨</span>' : ''}</div>`), formUsuario);
+      ${u.activo ? '' : '<span class="tag gris">inactivo</span>'}${u.recibeReportes ? '<span class="tag ok">📨</span>' : ''}</div>` }, formUsuario);
   },
 
   /* Configuración */
   async config() {
     V(`${cabecera('Configuración')}<main><p class="muted center">Cargando…</p></main>`);
-    let cfg, tar;
-    try {
-      const [a, b] = [await apiSesion({action:'listar', tipo:'config'}), await apiSesion({action:'listar', tipo:'tarifas'})];
-      if (!a.ok) throw new Error(a.error); cfg = a.config; tar = b.items || [];
-    } catch(e) { V(`${cabecera('Configuración')}<main><div class="aviso amb">Esta sección necesita señal.</div></main>`); return; }
+    const pedir = async () => {
+      const t = await apiSesion({action:'listar', tipo:'configTodo'}); if (t.ok && t.config && t.tarifas) return t;
+      const a = await apiSesion({action:'listar', tipo:'config'}); if (!a.ok) return a;   // script anterior a 1.6.3
+      const b = await apiSesion({action:'listar', tipo:'tarifas'}); return {ok:true, config:a.config, tarifas:b.items || []};
+    };
+    await cargar('config', pedir, (r, viva) => {
+    const cfg = r.config, tar = r.tarifas;
     const actual = [...tar].sort((a,b)=>a.desde<b.desde?-1:1).filter(t => t.desde <= hoyTxt()).pop();
     V(`${cabecera('Configuración')}
     <main>
       <div class="card"><h2>Tarifa por libra</h2>
         <div class="row"><div><b style="font-size:28px">${usd(actual?.tarifa || 0)}</b><br><small class="muted">vigente desde ${actual ? actual.desde : '—'}</small></div>
-        <button class="btn verde chico" style="flex:0" id="nt">Cambiar tarifa</button></div>
+        <button class="btn verde chico" style="flex:0" id="nt" ${viva ? '' : 'disabled'}>Cambiar tarifa</button></div>
         <details style="margin-top:10px"><summary class="muted">Historial</summary>${[...tar].reverse().map(t => `<div class="item"><div class="t"><b>${usd(t.tarifa)}</b><small>desde ${t.desde} · ${esc(t.por||'')}</small></div></div>`).join('')}</details>
       </div>
       <div class="card"><h2>Destinos (clientes y beneficios)</h2>
         ${(S.cat?.destinos||[]).map(x => `<div class="item tap" data-dest="${x.id}"><div class="t"><b>${esc(x.nombre)}</b><small>${esc(x.tipo)}${x.contacto ? ' · ' + esc(x.contacto) : ''}</small></div>${x.activo ? '' : '<span class="tag gris">inactivo</span>'}</div>`).join('') || '<p class="muted">Todavía no hay destinos.</p>'}
         <button class="btn verde" id="nd" style="margin-top:10px">＋ Nuevo destino</button></div>
-      <div class="card"><h2>General</h2>
+      <div class="card"><h2>General</h2><fieldset ${viva ? '' : 'disabled'} style="border:0;padding:0;margin:0">
         <label class="f">Nombre de la finca</label><input class="i" id="finca" value="${esc(cfg.finca_nombre||'')}">
         <label class="f">Temporada</label><input class="i" id="temp" value="${esc(cfg.temporada||'')}">
         <label class="f">Hora del reporte diario</label><input class="i" id="hora" type="time" value="${esc(cfg.hora_reporte||'16:00')}">
         <label class="f">Máximo de libras por pesada (evita errores de dedo)</label><input class="i" id="max" type="number" inputmode="numeric" value="${esc(cfg.libras_max||'300')}">
         <div style="height:14px"></div><button class="btn" id="gc">Guardar cambios</button>
-      </div>
+      </fieldset></div>
     </main>`);
     $('#gc').onclick = async () => {
       const datos = {finca_nombre:$('#finca').value.trim(), temporada:$('#temp').value.trim(), hora_reporte:$('#hora').value, libras_max:$('#max').value};
@@ -889,41 +977,51 @@ const Vistas = {
       m.querySelector('#c').onclick = () => m.remove();
       m.querySelector('#o').onclick = async () => {
         try { const r = await apiSesion({action:'nuevaTarifa', datos:{tarifa:m.querySelector('#tv').value, desde:m.querySelector('#td').value}});
-          if (!r.ok) throw new Error(r.error); m.remove(); toast('Tarifa actualizada ✓','ok'); sincronizar(); render(); }
+          if (!r.ok) throw new Error(r.error); m.remove(); toast('Tarifa actualizada ✓','ok'); sincronizar(); if (S.pila.at(-1)?.[0] === 'config') { S.sinCopia = true; render(true); } }
         catch(e) { toast(e.message || 'Sin conexión', 'err'); }
       };
     };
+    }, e => V(`${cabecera('Configuración')}<main><div class="aviso amb">${e.servidor ? esc(e.message) : 'Esta sección necesita señal.'}</div></main>`));
   },
 };
 
 /* ---------------- Formularios de administración ---------------- */
-async function listaAdmin(tipo, titulo, txtNuevo, filas, form, buscar=false) {
+async function listaAdmin(tipo, titulo, txtNuevo, o, form, buscar=false) {
   V(`${cabecera(titulo)}<main><p class="muted center">Cargando…</p></main>`);
-  let r;
-  try { r = await apiSesion({action:'listar', tipo}); if (!r.ok) throw new Error(r.error); S.online = true; }
-  catch(e) { V(`${cabecera(titulo)}<main><div class="aviso amb">Esta sección necesita señal para ver y guardar cambios.</div></main>`); return; }
-  const items = r.items;
-  V(`${cabecera(titulo, items.length + ' en total')}
+  let r = null, viva = false;
+  // Para modificar siempre se espera el dato confirmado por la hoja
+  const abrir = x => viva ? form(x, r) : toast($('#fresco')?.dataset.modo === 'sin' ? 'Necesitas señal para hacer cambios' : 'Un momento: comprobando los datos…', 'err');
+  const pintar = () => {
+    const q = buscar ? norm($('#q').value) : '', todos = o.preparar ? o.preparar(r.items) : r.items;
+    const vis = todos.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q));
+    const filas = vis.slice(0, cuantas(tipo)).map(o.fila).join('');
+    $('#lst').innerHTML = (filas ? (o.marco ? o.marco(filas) : filas) : '<p class="muted center">Nada todavía</p>') + botonMas(tipo, vis.length);
+    $('#lst').querySelectorAll('[data-id]').forEach(el => el.onclick = () => abrir(r.items.find(x => x.id === el.dataset.id)));
+    $('#lst').querySelectorAll('[data-ord]').forEach(t => t.onclick = () => { S._ord = t.dataset.ord; pintar(); });
+    enlazarMas($('#lst'), pintar);
+  };
+  await cargar(tipo, {action:'listar', tipo}, (res, v) => {
+    r = res; viva = v;
+    if ($('#lst')) { const s = $('header.top .sub'); if (s) s.textContent = r.items.length + ' en total'; return pintar(); }   // conserva la búsqueda
+    V(`${cabecera(titulo, r.items.length + ' en total')}
   <main>
     <button class="btn verde" id="nuevo">＋ ${esc(txtNuevo)}</button>
     ${buscar ? '<input class="i" id="q" placeholder="🔎 Buscar">' : ''}
     <div class="card" style="padding:4px 14px"><div class="lista" id="lst"></div></div>
   </main>`);
-  const pintar = () => {
-    const q = buscar ? norm($('#q').value) : '';
-    const vis = items.filter(x => !q || norm(x.nombre).includes(q) || norm(x.id).includes(q));
-    $('#lst').innerHTML = filas(vis).join('') || '<p class="muted center">Nada todavía</p>';
-    $('#lst').querySelectorAll('[data-id]').forEach(el => el.onclick = () => form(items.find(x => x.id === el.dataset.id), r));
-  };
-  if (buscar) $('#q').oninput = pintar;
-  pintar();
-  $('#nuevo').onclick = () => form(null, r);
+    if (buscar) $('#q').oninput = () => { S.ver = {}; pintar(); };
+    $('#nuevo').onclick = () => abrir(null);
+    pintar();
+  }, e => V(`${cabecera(titulo)}<main><div class="aviso amb">${e.servidor ? esc(e.message) : 'Esta sección necesita señal la primera vez y para guardar cambios.'}</div></main>`));
 }
 
 async function guardarAdmin(action, datos, m) {
+  const vig = vigente();
   try {
     const r = await apiSesion({action, datos}); if (!r.ok) throw new Error(r.error);
-    m.remove(); toast('Guardado ✓', 'ok'); await sincronizar(); render();
+    m.remove(); toast('Guardado ✓', 'ok');
+    if (action === 'guardarDestino') await sincronizar(); else sincronizar();
+    if (vig()) { S.sinCopia = true; render(true); }
   } catch(e) { toast(e.message || 'Sin conexión', 'err'); }
 }
 
@@ -964,7 +1062,7 @@ function formZona(z) {
     m2.querySelector('#x').onclick = () => m2.remove();
     m2.querySelector('#o').onclick = async () => {
       try { const r = await apiSesion({action:'eliminarZona', datos:{id:z.id, pin:m2.querySelector('#pin').value}}); if (!r.ok) throw new Error(r.error);
-        m2.remove(); m.remove(); toast('Zona eliminada', 'ok'); await sincronizar(); render(); }
+        m2.remove(); m.remove(); toast('Zona eliminada', 'ok'); sincronizar(); if (S.pila.at(-1)?.[0] === 'zonas') { S.sinCopia = true; render(true); } }
       catch(e) { toast(e.message || 'Sin conexión', 'err'); }
     };
   };
@@ -1078,6 +1176,7 @@ async function abrirPesaje(zonaId, fecha=hoyTxt()) {
       nota += ' · se paga en ' + (abierto ? abierto.id : 'la siguiente planilla');
     }
   }
+  S.borr = null;
   const r = regBase('PESAJE_ABRE', {zonaId:z.id, zonaNombre:z.nombre, fecha, motivo:nota});
   r.pesajeId = r.id;
   await DB.set('pesaje', {id:r.id, fecha, zonaId:z.id, zonaNombre:z.nombre, hora:r.hora, atrasado:fecha !== hoy});
@@ -1194,15 +1293,8 @@ Vistas.reportePesaje = async () => {
 Vistas.planilla = async () => {
   V(`${cabecera('Planilla y pagos')}<main><p class="muted center">Cargando…</p></main>`);
   const corte = S._corte || hoyTxt();
-  let r;
-  try { r = await apiSesion({action:'estadoPeriodo', datos:{corte}}); if (!r.ok) throw new Error(r.error); }
-  catch(e) {
-    const g = (await DB.get('planillasGuardadas')) || [];
-    V(`${cabecera('Planilla y pagos')}<main><div class="aviso amb">${esc(e.message && !/fetch|conexi/i.test(e.message) ? e.message : 'Sin señal.')} Puedes marcar pagos en las planillas ya descargadas en este teléfono:</div>
-      <div class="card" style="padding:4px 14px">${g.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id}</small></div></div>`).join('') || '<p class="muted">Ninguna todavía.</p>'}</div></main>`);
-    document.querySelectorAll('[data-p]').forEach(el => el.onclick = () => ir('planillaDetalle', el.dataset.p));
-    return;
-  }
+  await cargar(S._corte ? '' : 'planilla', {action:'estadoPeriodo', datos:{corte}}, (r, viva) => {
+  const escrito = $('#corte') && $('#corte').value !== $('#corte').defaultValue ? $('#corte').value : '';
   const f = r.faltantes, hay = f.abiertos.length + f.sinReporte.length + f.pendientes.length;
   const lista = (t, a) => a.length ? `<b>${t}</b>${a.map(x => `<div style="margin:4px 0 0 8px">• ${esc(x)}</div>`).join('')}` : '';
   V(`${cabecera('Planilla y pagos')}
@@ -1213,14 +1305,15 @@ Vistas.planilla = async () => {
     ${hay ? `<div class="aviso rojo"><b>No se puede cerrar todavía. Falta:</b><div style="height:6px"></div>${lista('Pesajes abiertos:', f.abiertos)}${lista('Pesajes cerrados sin reporte recibido:', f.sinReporte)}${lista('Cortadores pendientes de aprobación:', f.pendientes)}</div>`
       : '<div class="aviso verde">✓ No se detectan datos faltantes.</div>'}
     ${puede('periodos') && f.abiertosDet?.length ? `<div class="card"><h2>Pesajes abiertos</h2><p class="muted" style="margin-top:0">Si quedaron abiertos en otro teléfono, puedes cerrarlos o anularlos aquí.</p>
-      ${f.abiertosDet.map(x => `<div class="item"><div class="t"><small>${esc(x.texto)}</small></div></div><div class="row" style="margin:6px 0 10px"><button class="btn sec chico" data-pc="${x.id}">Cerrar sin reporte</button><button class="btn rojo chico" data-pa="${x.id}">Anular</button></div>`).join('')}</div>` : ''}
+      ${f.abiertosDet.map(x => `<div class="item"><div class="t"><small>${esc(x.texto)}</small></div></div><div class="row" style="margin:6px 0 10px"><button class="btn sec chico" data-pc="${x.id}" ${viva ? '' : 'disabled'}>Cerrar sin reporte</button><button class="btn rojo chico" data-pa="${x.id}" ${viva ? '' : 'disabled'}>Anular</button></div>`).join('')}</div>` : ''}
     <div class="kpis"><div class="kpi"><b>${r.resumen.cortadores}</b><small>cortadores</small></div><div class="kpi"><b>${lb(r.resumen.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${usd(r.resumen.monto)}</b><small>a pagar</small></div></div>
     ${r.resumen.ajuste ? `<div class="aviso amb">Incluye ${lb(r.resumen.ajuste)} de días anteriores al periodo (fechas marcadas con *).</div>` : ''}
-    ${puede('periodos') ? `<button class="btn sec" id="avance">🖨 Imprimir avance (sin cerrar)</button><button class="btn rojo big" id="cerrar" ${hay ? 'disabled' : ''}>Cerrar periodo y generar planilla</button>` : ''}
+    ${puede('periodos') ? `<button class="btn sec" id="avance" ${viva ? '' : 'disabled'}>🖨 Imprimir avance (sin cerrar)</button><button class="btn rojo big" id="cerrar" ${hay || !viva ? 'disabled' : ''}>${viva ? 'Cerrar periodo y generar planilla' : 'Comprobando datos…'}</button>` : ''}
     <div class="card"><h2>Planillas cerradas</h2>
       ${r.cerrados.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id} · ${usd(x.monto)} · ${x.pagados}/${x.cortadores} pagados</small></div>
         <span class="tag ${x.pagados >= x.cortadores ? 'ok' : 'pend'}">${x.pagados >= x.cortadores ? 'pagada' : 'pendiente'}</span></div>`).join('') || '<p class="muted">Todavía no hay planillas cerradas.</p>'}</div>
   </main>`);
+  if (escrito) $('#corte').value = escrito;
   $('#rev').onclick = () => { S._corte = $('#corte').value; render(); };
   const accionPesaje = (id, accion) => {
     const x = f.abiertosDet.find(y => y.id === id);
@@ -1234,7 +1327,7 @@ Vistas.planilla = async () => {
       const c = ((await DB.get('cuentas')) || {})[S.session.user.usuario];
       if (!c || await hashLocal(m.querySelector('#pin').value.trim(), c.sal) !== c.hash) return toast('Clave incorrecta', 'err');
       try { const res = await apiSesion({action:'pesajeAdmin', datos:{id, accion, motivo}}); if (!res.ok) throw new Error(res.error);
-        m.remove(); toast(accion === 'anular' ? `Pesaje anulado (${res.anuladas} pesadas)` : 'Pesaje cerrado', 'ok'); render();
+        m.remove(); toast(accion === 'anular' ? `Pesaje anulado (${res.anuladas} pesadas)` : 'Pesaje cerrado', 'ok'); S.sinCopia = true; render(true);
       } catch(e) { toast(e.message || 'No se pudo conectar', 'err'); }
     };
   };
@@ -1251,40 +1344,62 @@ Vistas.planilla = async () => {
       S._corte = null; toast('✓ Periodo cerrado', 'ok'); reemplazar('inicio'); ir('planillaDetalle', x.periodoId); }
     catch(e) { c.disabled = false; c.textContent = 'Cerrar periodo y generar planilla'; toast(e.message || 'Sin conexión', 'err'); }
   };
+  }, async (e, vig) => {
+    const g = (await DB.get('planillasGuardadas')) || []; if (!vig()) return;
+    V(`${cabecera('Planilla y pagos')}<main><div class="aviso amb">${esc(e.servidor ? e.message : 'Sin señal.')} Puedes marcar pagos en las planillas ya descargadas en este teléfono:</div>
+      <div class="card" style="padding:4px 14px">${g.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id}</small></div></div>`).join('') || '<p class="muted">Ninguna todavía.</p>'}</div></main>`);
+    document.querySelectorAll('[data-p]').forEach(el => el.onclick = () => ir('planillaDetalle', el.dataset.p));
+  });
 };
 
 Vistas.planillaDetalle = async (id) => {
   V(`${cabecera('Planilla')}<main><p class="muted center">Cargando…</p></main>`);
-  let r, sinRed = false;
-  try { r = await apiSesion({action:'planilla', datos:{periodoId:id}}); if (!r.ok) throw new Error(r.error);
-    await DB.set('planilla_' + id, r);
-    const g = ((await DB.get('planillasGuardadas')) || []).filter(x => x.id !== id); g.unshift(r.periodo); await DB.set('planillasGuardadas', g.slice(0, 6)); }
-  catch(e) { r = await DB.get('planilla_' + id); sinRed = true; if (!r) return V(`${cabecera('Planilla')}<main><div class="aviso amb">Sin señal y esta planilla no está guardada en el teléfono.</div></main>`); }
-  const loc = (await DB.get('pagosLocales')) || {};
+  const vig = vigente(), loc = (await DB.get('pagosLocales')) || {}, copia = await DB.get('planilla_' + id);
+  if (!vig()) return;
+  // modo: 'copia' (comprobando) · 'viva' (confirmada) · 'sin' (sin señal)
+  const pintar = (r, modo) => {
+  const sinRed = modo !== 'viva';
   const filas = r.filas.map(f => ({...f, local: !f.pagado && loc[id + '|' + f.cortadorId]}));
   const total = filas.reduce((a, f) => a + f.monto, 0), pagado = filas.filter(f => f.pagado || f.local).reduce((a, f) => a + f.monto, 0);
   V(`${cabecera('Planilla ' + r.periodo.id, fechaLarga(r.periodo.inicio) + ' al ' + fechaLarga(r.periodo.cierre))}
   <main>
-    ${sinRed ? '<div class="aviso amb">Sin señal: los pagos se guardan en el teléfono y se envían después.</div>' : ''}
+    ${modo === 'copia' ? '<p class="fresco">Comprobando pagos con la hoja…</p>' : modo === 'sin' ? '<div class="aviso amb">Sin señal: los pagos se guardan en el teléfono y se envían después.</div>' : ''}
     <div class="kpis"><div class="kpi"><b>${usd(total)}</b><small>total</small></div><div class="kpi"><b>${usd(pagado)}</b><small>pagado</small></div><div class="kpi"><b>${usd(total - pagado)}</b><small>pendiente</small></div></div>
     ${r.periodo.pdf || puede('periodos') ? '<button class="btn sec" id="gpdf">📄 Descargar planilla en PDF</button>' : ''}
     ${!sinRed && puede('periodos') ? '<button class="btn sec" id="tg">📨 Enviar planilla a Telegram</button>' : ''}
-    <div class="card" style="padding:4px 10px"><table class="tb"><thead><tr><th>N°</th><th>Nombre</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>
-      ${filas.map(f => `<tr><td>${f.n}</td><td><b>${esc(f.nombre)}</b><br><small class="muted">${lb(f.libras)}</small></td><td style="text-align:right;white-space:nowrap">${usd(f.monto)}</td>
-        <td style="text-align:right">${f.pagado ? `<span class="tag ok">✓ pagado</span>` : f.local ? '<span class="tag pend">✓ por enviar</span>' : puede('pagos') ? `<button class="btn verde chico" data-pg="${esc(f.cortadorId)}">Pagar</button>` : '<span class="tag gris">pendiente</span>'}</td></tr>`).join('')}
-    </tbody></table></div>
+    <div class="card" style="padding:4px 10px"><table class="tb"><thead><tr><th>N°</th><th>Nombre</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody id="filasP">
+    </tbody></table><div id="masP"></div></div>
   </main>`);
+  const filaP = f => `<tr><td>${f.n}</td><td><b>${esc(f.nombre)}</b><br><small class="muted">${lb(f.libras)}</small></td><td style="text-align:right;white-space:nowrap">${usd(f.monto)}</td>
+        <td style="text-align:right">${f.pagado ? `<span class="tag ok">✓ pagado</span>` : f.local ? '<span class="tag pend">✓ por enviar</span>' : puede('pagos') ? `<button ${modo === 'copia' ? 'disabled' : ''} class="btn verde chico" data-pg="${esc(f.cortadorId)}">Pagar</button>` : '<span class="tag gris">pendiente</span>'}</td></tr>`;
   const gp = $('#gpdf'); if (gp) gp.onclick = () => pedirPDF(gp, {periodoId:id}, 'pdf_' + id);
   const tg = $('#tg'); if (tg) tg.onclick = async () => { tg.disabled = true; tg.textContent = 'Enviando…';
     try { const x = await apiSesion({action:'telegramPlanilla', datos:{periodoId:id}}); if (!x.ok) throw new Error(x.error); toast('✓ Planilla enviada a Telegram', 'ok'); }
     catch(e) { toast(e.message || 'Sin conexión', 'err'); } tg.disabled = false; tg.textContent = '📨 Enviar planilla a Telegram'; };
-  document.querySelectorAll('[data-pg]').forEach(b => b.onclick = async () => {
-    const f = filas.find(x => x.cortadorId === b.dataset.pg);
-    if (!await confirmar('Pagar a ' + f.nombre, 'Confirma que entregaste ' + usd(f.monto) + ' (' + lb(f.libras) + ').', 'Sí, pagado', 'verde')) return;
-    await DB.putReg(regBase('PAGO', {periodoId:id, cortadorId:f.cortadorId, cortadorNombre:f.nombre, monto:f.monto}));
-    loc[id + '|' + f.cortadorId] = hoyTxt(); await DB.set('pagosLocales', loc);
-    toast('✓ Pago registrado', 'ok'); render(); sincronizar();
-  });
+  const lista = () => {
+    $('#filasP').innerHTML = filas.slice(0, cuantas('planillaDetalle')).map(filaP).join('');
+    $('#masP').innerHTML = botonMas('planillaDetalle', filas.length); enlazarMas($('#masP'), lista);
+    document.querySelectorAll('[data-pg]').forEach(b => b.onclick = async () => {
+      const f = filas.find(x => x.cortadorId === b.dataset.pg);
+      if (!await confirmar('Pagar a ' + f.nombre, 'Confirma que entregaste ' + usd(f.monto) + ' (' + lb(f.libras) + ').', 'Sí, pagado', 'verde')) return;
+      await DB.putReg(regBase('PAGO', {periodoId:id, cortadorId:f.cortadorId, cortadorNombre:f.nombre, monto:f.monto}));
+      loc[id + '|' + f.cortadorId] = hoyTxt(); await DB.set('pagosLocales', loc);
+      f.local = true; toast('✓ Pago registrado', 'ok'); if (vig()) pintar(r, modo); sincronizar();
+    });
+  };
+  lista();
+  };
+  if (copia) pintar(copia, 'copia');
+  try {
+    const r = await traer({action:'planilla', datos:{periodoId:id}});
+    await DB.set('planilla_' + id, r);
+    const g = ((await DB.get('planillasGuardadas')) || []).filter(x => x.id !== id); g.unshift(r.periodo); await DB.set('planillasGuardadas', g.slice(0, 6));
+    if (vig()) pintar(r, 'viva');
+  } catch(e) {
+    if (!vig()) return;
+    if (copia && !e.servidor) return pintar(copia, 'sin');
+    V(`${cabecera('Planilla')}<main><div class="aviso amb">${e.servidor ? esc(e.message) : 'Sin señal y esta planilla no está guardada en el teléfono.'}</div></main>`);
+  }
 };
 
 async function pedirPDF(btn, datos, clave) {
@@ -1326,12 +1441,24 @@ function iniciarDemoBar() {
 }
 
 /* ---------------- Arranque ---------------- */
+function avisarVersion() {
+  if ($('.nueva')) return;
+  const d = document.createElement('div'); d.className = 'nueva';
+  d.innerHTML = '<span>Hay una versión nueva de la app.</span><button class="btn verde chico" style="flex:0;width:auto">Actualizar</button>';
+  d.querySelector('button').onclick = () => location.reload(); document.body.appendChild(d);
+}
 (async function iniciar() {
   await DB.init();
   S.apiUrl = (await DB.get('apiUrl')) || API_POR_DEFECTO; S.demo = !!(await DB.get('demo')); S.device = await DB.get('device');
   S.session = await DB.get('session'); S.cat = await DB.get('catalogos'); S.ultimaSync = await DB.get('ultimaSync');
   if (S.demo) iniciarDemoBar();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const habia = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (habia) avisarVersion(); });
+    navigator.serviceWorker.register('sw.js').then(reg => { let t = Date.now();
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - t > 1800000) { t = Date.now(); reg.update().catch(() => {}); } });
+    }).catch(() => {});
+  }
   window.addEventListener('online', () => { S.online = true; pintarEstado(); sincronizar(); });
   window.addEventListener('offline', () => { S.online = false; pintarEstado(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizar(); });
