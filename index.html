@@ -111,7 +111,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.6.3';
+const VERSION = '1.6.4';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -403,7 +403,7 @@ const S = {
 async function api(body) {
   if (S.demo) return Demo.call(body);
   if (!S.apiUrl) throw new Error('Sin servidor configurado');
-  const lenta = ['cerrarPeriodo','pdfDatos','telegramPlanilla'].includes(body.action) || (body.registros || []).some(r => r.tipo === 'REPORTE');
+  const lenta = ['cerrarPeriodo','pdfDatos','telegramPlanilla'].includes(body.action) || (body.registros || []).some(r => r.tipo === 'REPORTE' || r.tipo === 'RECIBO');
   const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), lenta ? 90000 : 25000);
   try {
     const r = await fetch(S.apiUrl, {method:'POST', body:JSON.stringify(body), headers:{'Content-Type':'text/plain;charset=utf-8'}, signal:ctl.signal, redirect:'follow'});
@@ -484,6 +484,7 @@ async function contar() {
   pintarEstado();
 }
 
+const CON_FOTO = ['REPORTE','RECIBO'];   // van de uno en uno y en orden: primero el envío, después su recibo
 async function sincronizar(manual=false) {
   if (S.syncing) return;
   if (!S.demo && !navigator.onLine && !S.pendientes && !manual) { S.online = false; pintarEstado(); return; }
@@ -500,9 +501,9 @@ async function sincronizar(manual=false) {
       if (!token && login === S.session?.user?.usuario && S.session.token) { token = S.session.token; if (cuentas[login]) { cuentas[login].token = token; await DB.set('cuentas', cuentas); } }
       if (!token) { sinSesion.push(login); continue; }
       const lista = grupos[login];
-      const normales = lista.filter(r => r.tipo !== 'REPORTE'), lotes = [];
+      const normales = lista.filter(r => !CON_FOTO.includes(r.tipo)), lotes = [];
       for (let i = 0; i < normales.length; i += 100) lotes.push(normales.slice(i, i+100));
-      lista.filter(r => r.tipo === 'REPORTE').forEach(r => lotes.push([r]));
+      lista.filter(r => CON_FOTO.includes(r.tipo)).forEach(r => lotes.push([r]));
       for (const lote of lotes) {
         const res = await api({action:'sync', token, rev:S.cat?.rev, registros:lote.map(limpiarParaEnvio)});
         if (res.error === 'SESION') { cuentas[login].token = null; await DB.set('cuentas', cuentas); sinSesion.push(login); break; }
@@ -540,7 +541,7 @@ function limpiarParaEnvio(r) {
 async function guardarCatalogos(res) {
   if (!res || (!res.zonas && !res.sinCambios)) return;
   if (res.zonas) {
-  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}, rev:res.rev||''};
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}, recibosPend:res.recibosPend||[], rev:res.rev||''};
   const pzl = await DB.get('pesaje');
   if (pzl && (res.pesajesAdmin || []).includes(pzl.id)) { await DB.set('pesaje', null); toast('El administrador cerró el pesaje de ' + pzl.zonaNombre + ' (' + fechaLarga(pzl.fecha) + ').'); if (S.pila.at(-1)?.[0] === 'inicio') render(); }
   (await DB.allRegs()).filter(r => r.tipo === 'CORTADOR' && r.estado !== 'enviado').forEach(r => {
@@ -571,7 +572,7 @@ function render(mismoLugar=false) { const [n, a] = S.pila[S.pila.length-1]; S.tu
 /* Una pantalla lenta solo puede pintar si el usuario sigue en ella. */
 const vigente = () => { const t = S.turno; return () => t === S.turno; };
 function refrescarVista() {
-  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','hoy','pendientes'].includes(v[0])) return;
+  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','hoy','pendientes','recibos'].includes(v[0])) return;
   const f = document.activeElement;   // no mover la pantalla mientras elige zona o fecha
   if (f && f.matches('#vista input, #vista select')) { S.refrescoPend = true; return; }
   render(true);
@@ -702,6 +703,7 @@ const Vistas = {
     const u = S.session.user; const cfg = S.cat?.config || {};
     const zonas = (S.cat?.zonas || []).filter(z => z.activa);
     const zd = await zonaDelDia(); const pz = await DB.get('pesaje'); const rp = await DB.get('reportePendiente');
+    const recs = puede('registrar') ? await recibosPorSubir() : [];
     const regsHoy = (await DB.allRegs()).filter(r => r.fecha === hoyTxt());
     if (!vig()) return;
     const tot = totalesLocales(regsHoy);
@@ -709,6 +711,7 @@ const Vistas = {
     const tiles = [
       puede('registrar') && `<button class="tile main" onclick="ir('registrar')"><span class="ico">⚖️</span><div><b>Registrar pesada</b><small>${pz ? 'Pesaje: ' + esc(pz.zonaNombre) : 'Primero abre un pesaje'}</small></div></button>`,
       puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas de hoy</b><small>${lb(tot.libras)} · ${tot.entregas} entregas</small></div></button>`,
+      puede('registrar') && `<button class="tile" onclick="ir('recibos')"><span class="ico">🧾</span><div><b>Recibos del beneficio</b><small>${recs.length ? recs.length + ' por completar' : 'Al día ✓'}</small></div></button>`,
       (S.pendientes || S.rechazados) && `<button class="tile" onclick="ir('pendientes')"><span class="ico">${S.rechazados ? '⚠️' : '⏳'}</span><div><b>Pendientes</b><small>${S.pendientes} por enviar${S.rechazados ? ` · ${S.rechazados} con problema` : ''}</small></div></button>`,
       puede('reportes') && `<button class="tile" onclick="ir('reportes')"><span class="ico">📊</span><div><b>Reportes</b><small>Totales y acumulado</small></div></button>`,
       puede('cortadores') && `<button class="tile" onclick="ir('cortadores')"><span class="ico">👥</span><div><b>Cortadores</b><small>${(S.cat?.cortadores||[]).filter(c=>c.activo).length} activos${(S.cat?.cortadores||[]).some(c=>c.estado==='Pendiente') ? ' · ' + S.cat.cortadores.filter(c=>c.estado==='Pendiente').length + ' por aprobar' : ''}</small></div></button>`,
@@ -858,7 +861,7 @@ const Vistas = {
     const regs = (await DB.allRegs()).filter(r => r.estado !== 'enviado').sort((a,b) => a.creado < b.creado ? -1 : 1);
     if (!vig()) return;
     const rech = regs.filter(r => r.estado === 'rechazado'), pend = regs.filter(r => r.estado === 'pendiente');
-    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado), PAGO:'Pago · ' + esc(r.cortadorNombre) + ' · ' + usd(r.monto)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
+    const desc = r => ({ANULACION:'Eliminación · ' + esc(r.motivo), CORTADOR:'Nuevo cortador · ' + esc(r.cortadorNombre), PESAJE_ABRE:'Apertura de pesaje · ' + esc(r.zonaNombre), PESAJE_CIERRA:'Cierre de pesaje · ' + esc(r.zonaNombre), REPORTE:'Reporte de pesaje · ' + esc(r.zonaNombre) + ' · ' + lb(r.pesoEnviado), RECIBO:'Recibo del beneficio · ' + esc(r.zonaNombre) + (r.libras ? ' · ' + lb(r.libras) : ''), PAGO:'Pago · ' + esc(r.cortadorNombre) + ' · ' + usd(r.monto)})[r.tipo] || `${esc(r.cortadorNombre)} · ${lb(r.libras)}`;
     V(`${cabecera('Pendientes')}
     <main>
       ${rech.length ? `<div class="card"><h2>Con problema (${rech.length})</h2>
@@ -1286,6 +1289,56 @@ Vistas.reportePesaje = async () => {
     const lista = (await DB.get('pesajesReportados')) || []; lista.push(p.id); await DB.set('pesajesReportados', lista.slice(-200));
     await DB.set('reportePendiente', null);
     toast('✓ Reporte guardado', 'ok'); reemplazar('inicio'); sincronizar();
+  };
+};
+
+/* ---------------- Recibos del beneficio (funciona sin señal) ----------------
+   El beneficio entrega el recibo horas después del envío: aquí se completa la foto y las libras que recibió. */
+async function recibosPorSubir() {
+  const regs = await DB.allRegs(), cola = regs.filter(r => r.estado === 'pendiente');
+  const lista = [...(S.cat?.recibosPend || [])];
+  cola.filter(r => r.tipo === 'REPORTE' && r.pesoEnviado > 0 && !lista.some(x => x.id === r.id)).forEach(r => lista.push({id:r.id, fecha:r.fecha, zona:r.zonaNombre, enviado:r.pesoEnviado, falta:'foto'}));
+  // Lo que ya se guardó en este teléfono y está por enviarse cuenta como hecho
+  return lista.map(x => { const m = cola.filter(r => r.tipo === 'RECIBO' && r.reporteId === x.id); if (!m.length) return x;
+    const foto = x.falta === 'libras' || m.some(r => r.foto), libras = m.some(r => r.libras); return foto && libras ? null : {...x, falta: foto ? 'libras' : 'foto'}; }).filter(Boolean);
+}
+Vistas.recibos = async () => {
+  const vig = vigente(), l = (await recibosPorSubir()).sort((a, b) => a.fecha < b.fecha ? 1 : -1); if (!vig()) return;
+  V(`${cabecera('Recibos del beneficio', l.length ? l.length + ' por completar' : 'Al día')}
+  <main><p class="muted" style="margin:0">Toca un envío para agregar la foto del recibo y las libras que recibió el beneficio.</p>
+    <div class="card" style="padding:4px 14px"><div class="lista" id="lst"></div></div></main>`);
+  const pintar = () => {
+    $('#lst').innerHTML = l.slice(0, cuantas('recibos')).map(x => `<div class="item tap" data-id="${esc(x.id)}"><div class="t"><b>${fechaLarga(x.fecha)}</b><small>${esc(x.zona)} · enviado ${lb(x.enviado)}</small></div>
+      <span class="tag pend">${x.falta === 'libras' ? 'faltan libras' : 'falta recibo'}</span></div>`).join('') + botonMas('recibos', l.length) || '<p class="muted center">No hay recibos pendientes ✓</p>';
+    $('#lst').querySelectorAll('[data-id]').forEach(el => el.onclick = () => ir('recibo', el.dataset.id)); enlazarMas($('#lst'), pintar);
+  };
+  pintar();
+};
+Vistas.recibo = async id => {
+  const vig = vigente(), x = (await recibosPorSubir()).find(y => y.id === id); if (!vig()) return; if (!x) return atras();
+  let foto = '';
+  V(`${cabecera('Recibo del beneficio', x.zona + ' · ' + fechaLarga(x.fecha))}
+  <main>
+    <div class="kpis" style="grid-template-columns:1fr"><div class="kpi"><b>${lb(x.enviado)}</b><small>enviado según la app</small></div></div>
+    <div class="card"><h2>1. Foto del recibo</h2>${x.falta === 'libras' ? '<p class="muted" style="margin-top:0">La foto ya está guardada ✓ Toma otra solo si quieres cambiarla.</p>' : ''}
+      <label class="btn sec" style="display:block;text-align:center">📷 Tomar foto<input type="file" accept="image/*" id="foto" hidden></label>
+      <img id="prev" alt="" style="width:100%;border-radius:12px;margin-top:10px;display:none"></div>
+    <div class="card"><h2>2. Datos del recibo</h2>
+      <label class="f">Libras que recibió el beneficio</label><input class="i" id="rl" type="number" inputmode="decimal" step="0.1" min="0" placeholder="Si no las tienes, déjalo vacío">
+      <label class="f">N° de recibo (opcional)</label><input class="i" id="rn"></div>
+    <button class="btn verde big" id="g">Guardar recibo</button>
+    <p class="muted center">Se guarda en el teléfono y se envía solo cuando haya señal.</p>
+  </main>`);
+  $('#foto').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+    try { foto = await reducirFoto(f); $('#prev').src = foto; $('#prev').style.display = 'block'; } catch(err) { toast('No se pudo leer la foto', 'err'); } };
+  $('#g').onclick = async () => {
+    const t = $('#rl').value.trim(), libras = t ? Math.round(parseFloat(t.replace(',', '.')) * 10) / 10 : '';
+    if (t && !(libras > 0)) return toast('Revisa las libras', 'err');
+    if (!foto && x.falta === 'foto') return toast('Toma la foto del recibo', 'err');
+    if (!foto && !libras) return toast('Escribe las libras del recibo', 'err');
+    if (libras && Math.abs(libras - x.enviado) > x.enviado * 0.1 && !await confirmar('¿Libras correctas?', `Enviamos ${lb(x.enviado)} y escribiste ${lb(libras)}. Revisa que estén en libras y no en quintales.`, 'Sí, es correcto', 'verde')) return;
+    await DB.putReg(regBase('RECIBO', {reporteId:x.id, fecha:x.fecha, zonaNombre:x.zona, libras, numero:$('#rn').value.trim(), foto}));
+    toast('✓ Recibo guardado', 'ok'); atras(); contar(); sincronizar();
   };
 };
 
