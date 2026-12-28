@@ -45,6 +45,7 @@ main{flex:1;padding:16px;display:flex;flex-direction:column;gap:14px}
 label.f{display:block;font-size:14px;color:var(--suave);margin:12px 0 6px;font-weight:600}
 input.i,select.i,textarea.i{width:100%;padding:13px 14px;border:1.5px solid var(--linea);border-radius:12px;background:#fff;font-size:17px}
 input.i:focus,select.i:focus,textarea.i:focus{outline:none;border-color:var(--verde)}
+body.tecl main{padding-bottom:55vh}
 input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;letter-spacing:.02em}
 .row{display:flex;gap:10px;align-items:center}
 .row>*{flex:1}
@@ -72,9 +73,9 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
 .chip.act{background:var(--cafe);border-color:var(--cafe);color:#fff}
 .check{display:flex;align-items:center;gap:12px;padding:10px 2px;cursor:pointer}
 .check input{width:22px;height:22px;accent-color:var(--verde)}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(120px);background:var(--cafe);color:#fff;padding:14px 20px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.25);transition:transform .25s;z-index:50;max-width:92%;font-weight:600}
+.toast{position:fixed;left:50%;top:calc(6px + env(safe-area-inset-top));transform:translateX(-50%) translateY(-160%);background:#2e2e2e;color:#fff;padding:8px 14px;border-radius:10px;border-left:5px solid #9e9e9e;box-shadow:0 4px 14px rgba(0,0,0,.3);transition:transform .2s;z-index:60;max-width:86%;font-size:14px;font-weight:600;pointer-events:none}
 .toast.show{transform:translateX(-50%) translateY(0)}
-.toast.ok{background:var(--verde)}.toast.err{background:var(--cereza)}
+.toast.ok{border-left-color:#8fd694}.toast.err{border-left-color:#ff8a80;background:#3a2020}
 .modal-bg{position:fixed;inset:0;background:rgba(30,20,15,.5);display:flex;align-items:flex-end;justify-content:center;z-index:40}
 .modal{background:#fff;width:100%;max-width:560px;border-radius:18px 18px 0 0;padding:20px 18px 26px;max-height:90vh;overflow:auto}
 .modal h3{margin:0 0 6px;font-size:20px}
@@ -108,7 +109,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.6.0';
+const VERSION = '1.6.2';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -127,9 +128,19 @@ const usd = n => '$' + Number(n||0).toLocaleString('es-SV',{minimumFractionDigit
 const DIAS = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
 const fechaLarga = t => { const [y,m,d]=t.split('-').map(Number); return DIAS[new Date(y,m-1,d).getDay()]+' '+pad(d)+'-'+pad(m)+'-'+y; };
 
+function mostrarCampo() {
+  const vv = window.visualViewport, alto = vv ? vv.height : innerHeight;
+  const a = document.activeElement, campo = a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && !a.closest('.modal');
+  document.body.classList.toggle('tecl', !!campo && alto < screen.height * 0.62);
+  if (!campo) return;
+  const bloque = a.closest('.card') || a, r = bloque.getBoundingClientRect();
+  if (r.top < 70 || r.bottom > alto - 8) scrollBy({top: Math.min(r.top - 70, r.bottom - alto + 16) , behavior:'smooth'});
+}
+window.visualViewport?.addEventListener('resize', () => setTimeout(mostrarCampo, 60));
+document.addEventListener('focusin', () => setTimeout(mostrarCampo, 350));
 function toast(msg, tipo='') {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast show ' + tipo;
-  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast ' + tipo, 2600);
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast ' + tipo, tipo === 'err' ? 3500 : 2000);
 }
 function modal(html) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
@@ -466,7 +477,9 @@ function limpiarParaEnvio(r) {
 }
 async function guardarCatalogos(res) {
   if (!res || !res.zonas) return;
-  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[]};
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}};
+  const pzl = await DB.get('pesaje');
+  if (pzl && (res.pesajesAdmin || []).includes(pzl.id)) { await DB.set('pesaje', null); toast('El administrador cerró el pesaje de ' + pzl.zonaNombre + ' (' + fechaLarga(pzl.fecha) + ').'); if (S.pila.at(-1)?.[0] === 'inicio') render(); }
   (await DB.allRegs()).filter(r => r.tipo === 'CORTADOR' && r.estado !== 'enviado').forEach(r => {
     if (!S.cat.cortadores.some(c => c.id === r.cortadorId)) S.cat.cortadores.push({id:r.cortadorId,nombre:r.cortadorNombre,telefono:r.telefono||'',dui:r.dui||'',zonaId:r.zonaId,activo:true,estado:'Pendiente'});
   });
@@ -665,9 +678,9 @@ const Vistas = {
     if (!c) {
       V(`${cabecera('Registrar pesada', 'Pesaje: ' + pz.zonaNombre)}
       <main>
-        <div class="row"><button class="btn rojo" id="cerrarP">🔒 Cerrar pesaje</button><button class="btn sec" id="nc">＋ Nuevo cortador</button></div>
         <input class="i" id="q" placeholder="🔎 Buscar cortador por nombre o código" autocomplete="off">
         <div class="card" style="padding:4px 14px"><div class="lista" id="res"></div></div>
+        <div class="row"><button class="btn rojo" id="cerrarP">🔒 Cerrar pesaje</button><button class="btn sec" id="nc">＋ Nuevo cortador</button></div>
         ${!cortadores.length ? '<div class="aviso amb">No hay cortadores cargados en este teléfono. Sincroniza con señal o pide al administrador que los registre.</div>' : ''}
       </main>`);
       const pintar = () => {
@@ -687,19 +700,20 @@ const Vistas = {
     const hoyC = (S._hoyPorCortador || {})[c.id] || 0;
     V(`${cabecera('Registrar pesada')}
     <main>
-      <div class="sel-cortador"><b>${esc(c.nombre)}</b><button class="btn sec chico" style="flex:0" id="camb">Cambiar</button></div>
-      ${hoyC ? `<div class="aviso verde">Hoy lleva <b>${lb(hoyC)}</b> registradas en este teléfono.</div>` : ''}
-      <div class="card">
-        <label class="f" style="margin-top:0">Libras</label>
-        <input class="i libras" id="lb" type="number" inputmode="decimal" step="0.1" min="0" placeholder="0">
-        <p class="muted">Zona: ${esc(pz.zonaNombre)}</p>
-        <button class="btn verde big" id="g">Guardar pesada</button>
+      <div class="card" id="cardLb">
+        <div class="sel-cortador" style="margin:0 0 8px"><b>${esc(c.nombre)}</b><button class="btn sec chico" style="flex:0" id="camb">Cambiar</button></div>
+        <input class="i libras" id="lb" type="number" inputmode="decimal" step="0.1" min="0" placeholder="0 lb">
+        <div class="row" style="margin-top:10px"><button class="btn verde" id="g">Guardar</button><button class="btn sec" id="g2">Guardar y otra</button></div>
+        <p class="muted" id="llevaC" style="margin:8px 0 0">${hoyC ? `Lleva <b>${lb(hoyC)}</b> · ` : ''}Zona: ${esc(pz.zonaNombre)}</p>
       </div>
     </main>`);
     $('#camb').onclick = () => { S.pila[S.pila.length-1] = ['registrar',[]]; render(); };
     $('#lb').focus();
     $('#lb').onkeydown = e => { if (e.key === 'Enter') $('#g').click(); };
+    let otra = false, sesionLb = [];
+    $('#g2').onclick = () => { otra = true; $('#g').onclick(); };
     $('#g').onclick = async () => {
+      const seguir = otra; otra = false;
       const libras = Math.round(parseFloat(String($('#lb').value).replace(',','.')) * 10) / 10;
       if (!(libras > 0)) return toast('Escribe las libras', 'err');
       if (libras > max) return toast(`Máximo ${max} lb por pesada. Revisa el dato.`, 'err');
@@ -711,8 +725,11 @@ const Vistas = {
         usuarioNombre:S.session.user.nombre, dispositivo:S.device.nombre + ' · ' + S.device.id.slice(0,8), creado:ahora.toISOString(), estado:'pendiente'};
       await DB.putReg(r);
       toast(`✓ ${lb(libras)} · ${c.nombre}`, 'ok');
-      S.pila[S.pila.length-1] = ['registrar',[]]; render();
+      S._hoyPorCortador = S._hoyPorCortador || {}; S._hoyPorCortador[c.id] = (S._hoyPorCortador[c.id] || 0) + libras;
       contar(); sincronizar();
+      if (seguir) { sesionLb.push(libras); $('#lb').value = ''; $('#lb').focus();
+        $('#llevaC').innerHTML = `Recién: ${sesionLb.map(x => lb(x).replace(' lb','')).join(' + ')} · Lleva <b>${lb(S._hoyPorCortador[c.id])}</b>`; return; }
+      S.pila[S.pila.length-1] = ['registrar',[]]; render();
     };
   },
 
@@ -1048,6 +1065,11 @@ async function abrirPesaje(zonaId, fecha=hoyTxt()) {
     if (dias > 14) return toast('Solo se permite hasta 14 días atrás.', 'err');
     if (!await confirmar('Pesaje con fecha atrasada', `Vas a abrir un pesaje del ${fechaLarga(fecha)} (hace ${dias} día${dias>1?'s':''}). Todas las pesadas que registres quedarán con esa fecha. Quedará anotado que lo ingresaste hoy, ${fechaLarga(hoy)}.`, 'Sí, es atrasado', 'verde')) return;
     nota = 'Ingreso atrasado el ' + hoy;
+    const ya = (S.cat?.diasPesados || {})[fecha];
+    if (ya && ya.n) {
+      if (!await confirmar('Ese día ya tiene pesadas', `El ${fechaLarga(fecha)} ya tiene ${ya.n} pesada(s) registradas (${lb(ya.lb)}) en ${ya.zonas.join(', ')}. Si es lo mismo que vas a ingresar, sería un duplicado. ¿Son pesadas adicionales que se deben agregar a la planilla?`, 'Son adicionales', 'verde')) return toast('Pesaje no abierto.');
+      nota += ' · adicional a ' + ya.n + ' pesadas existentes';
+    }
     const pers = S.cat?.periodos || [], abierto = pers.find(p => p.estado === 'Abierto');
     const cerrado = pers.find(p => p.estado === 'Cerrado' && p.inicio <= fecha && fecha <= p.cierre);
     if (cerrado || (abierto && fecha < abierto.inicio)) {
@@ -1190,14 +1212,34 @@ Vistas.planilla = async () => {
       <div class="row"><input class="i" id="corte" type="date" value="${r.corte}" min="${r.periodo.inicio}" max="${hoyTxt()}"><button class="btn sec chico" style="flex:0" id="rev">Revisar</button></div></div>
     ${hay ? `<div class="aviso rojo"><b>No se puede cerrar todavía. Falta:</b><div style="height:6px"></div>${lista('Pesajes abiertos:', f.abiertos)}${lista('Pesajes cerrados sin reporte recibido:', f.sinReporte)}${lista('Cortadores pendientes de aprobación:', f.pendientes)}</div>`
       : '<div class="aviso verde">✓ No se detectan datos faltantes.</div>'}
+    ${puede('periodos') && f.abiertosDet?.length ? `<div class="card"><h2>Pesajes abiertos</h2><p class="muted" style="margin-top:0">Si quedaron abiertos en otro teléfono, puedes cerrarlos o anularlos aquí.</p>
+      ${f.abiertosDet.map(x => `<div class="item"><div class="t"><small>${esc(x.texto)}</small></div></div><div class="row" style="margin:6px 0 10px"><button class="btn sec chico" data-pc="${x.id}">Cerrar sin reporte</button><button class="btn rojo chico" data-pa="${x.id}">Anular</button></div>`).join('')}</div>` : ''}
     <div class="kpis"><div class="kpi"><b>${r.resumen.cortadores}</b><small>cortadores</small></div><div class="kpi"><b>${lb(r.resumen.libras).replace(' lb','')}</b><small>libras</small></div><div class="kpi"><b>${usd(r.resumen.monto)}</b><small>a pagar</small></div></div>
-    ${r.resumen.ajuste ? `<div class="aviso amb">Incluye ${lb(r.resumen.ajuste)} de días anteriores que llegaron tarde (ajuste).</div>` : ''}
+    ${r.resumen.ajuste ? `<div class="aviso amb">Incluye ${lb(r.resumen.ajuste)} de días anteriores al periodo (fechas marcadas con *).</div>` : ''}
     ${puede('periodos') ? `<button class="btn sec" id="avance">🖨 Imprimir avance (sin cerrar)</button><button class="btn rojo big" id="cerrar" ${hay ? 'disabled' : ''}>Cerrar periodo y generar planilla</button>` : ''}
     <div class="card"><h2>Planillas cerradas</h2>
       ${r.cerrados.map(x => `<div class="item tap" data-p="${x.id}"><div class="t"><b>${fechaLarga(x.inicio)} al ${fechaLarga(x.cierre)}</b><small>${x.id} · ${usd(x.monto)} · ${x.pagados}/${x.cortadores} pagados</small></div>
         <span class="tag ${x.pagados >= x.cortadores ? 'ok' : 'pend'}">${x.pagados >= x.cortadores ? 'pagada' : 'pendiente'}</span></div>`).join('') || '<p class="muted">Todavía no hay planillas cerradas.</p>'}</div>
   </main>`);
   $('#rev').onclick = () => { S._corte = $('#corte').value; render(); };
+  const accionPesaje = (id, accion) => {
+    const x = f.abiertosDet.find(y => y.id === id);
+    const m = modal(`<h3>${accion === 'anular' ? 'Anular pesaje' : 'Cerrar sin reporte'}</h3><p class="muted">${esc(x.texto)}<br>${accion === 'anular' ? 'Se anularán todas sus pesadas: no contarán en la planilla.' : 'Sus pesadas sí cuentan en la planilla; solo se cierra sin reporte de envío.'}</p>
+      <label class="f">Motivo (obligatorio)</label><input class="i" id="mo" placeholder="Ej.: teléfono descargado, pesaje de prueba">
+      <label class="f">Tu clave para confirmar</label><input class="i" id="pin" type="password" inputmode="numeric">
+      <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn ${accion === 'anular' ? 'rojo' : 'verde'}" id="o">Confirmar</button></div>`);
+    m.querySelector('#x').onclick = () => m.remove();
+    m.querySelector('#o').onclick = async () => {
+      const motivo = m.querySelector('#mo').value.trim(); if (motivo.length < 3) return toast('Escribe el motivo', 'err');
+      const c = ((await DB.get('cuentas')) || {})[S.session.user.usuario];
+      if (!c || await hashLocal(m.querySelector('#pin').value.trim(), c.sal) !== c.hash) return toast('Clave incorrecta', 'err');
+      try { const res = await apiSesion({action:'pesajeAdmin', datos:{id, accion, motivo}}); if (!res.ok) throw new Error(res.error);
+        m.remove(); toast(accion === 'anular' ? `Pesaje anulado (${res.anuladas} pesadas)` : 'Pesaje cerrado', 'ok'); render();
+      } catch(e) { toast(e.message || 'No se pudo conectar', 'err'); }
+    };
+  };
+  document.querySelectorAll('[data-pc]').forEach(b => b.onclick = () => accionPesaje(b.dataset.pc, 'cerrar'));
+  document.querySelectorAll('[data-pa]').forEach(b => b.onclick = () => accionPesaje(b.dataset.pa, 'anular'));
   document.querySelectorAll('[data-p]').forEach(el => el.onclick = () => ir('planillaDetalle', el.dataset.p));
   const av = $('#avance');
   if (av) av.onclick = () => pedirPDF(av, {avance:true, corte:r.corte});

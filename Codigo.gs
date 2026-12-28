@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.6.0';
+var VERSION = '1.6.2';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -205,6 +205,7 @@ function doPost(e) {
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return apiEstadoPeriodo(req.datos || {}); }));
       case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'pesajeAdmin':      return json(conPermiso(user, 'periodos', function () { return apiPesajeAdmin(user, req.datos || {}); }));
       case 'telegramPlanilla': return json(conPermiso(user, 'periodos', function () { return apiTelegramPlanilla(req.datos || {}); }));
       case 'pdfDatos':         return json(conAlguno(user, d_avance(req) ? ['periodos'] : ['periodos', 'pagos'], function () { return apiPdfDatos(req.datos || {}); }));
       case 'pdfPlanilla':      return json(conPermiso(user, 'periodos', function () { return apiPdfPlanilla(req.datos || {}); }));
@@ -737,6 +738,8 @@ function catalogo(user) {
   else {
     c = { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()),
       destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()),
+      pesajesAdmin: filasDe('Pesajes', 9).filter(function (f) { return f[8] === 'Anulado' || f[8] === 'Cerrado sin reporte'; }).map(function (f) { return f[0]; }).slice(-300),
+      diasPesados: diasPesados(),
       periodos: filasDe('Periodos', 4).map(function (f) { return { id: f[0], inicio: fmt(f[1]), cierre: f[2] ? fmt(f[2]) : '', estado: f[3] }; }) };
     try { cache.put('catalogo', JSON.stringify(c), 300); } catch (e) {}
   }
@@ -755,11 +758,13 @@ function calcularPlanilla(inicio, corte, perId) {
   var porC = {}, porZona = {}, libras = 0, monto = 0, ajuste = 0;
   netos.forEach(function (g) {
     var c = porC[g.cortadorId] = porC[g.cortadorId] || { id: g.cortadorId, nombre: g.cortador, dias: {}, ajuste: 0, libras: 0, monto: 0 };
-    if (g.fecha < inicio) { c.ajuste += g.libras; ajuste += g.libras; } else c.dias[g.fecha] = (c.dias[g.fecha] || 0) + g.libras;
+    if (g.fecha < inicio) { ajuste += g.libras; if (dias.indexOf(g.fecha) < 0) dias.push(g.fecha); }
+    c.dias[g.fecha] = (c.dias[g.fecha] || 0) + g.libras;
     var m = g.libras * tarifaDe(tar, g.fecha);
     c.libras += g.libras; c.monto += m; libras += g.libras; monto += m;
     porZona[g.zona] = (porZona[g.zona] || 0) + g.libras;
   });
+  dias.sort();
   var filas = Object.keys(porC).map(function (k) { var c = porC[k]; c.libras = r1(c.libras); c.monto = r2(c.monto); return c; })
     .sort(function (a, b) { return String(a.nombre).localeCompare(String(b.nombre)); });
   return { filas: filas, dias: dias, ids: netos.map(function (g) { return g.id; }), libras: r1(libras),
@@ -770,13 +775,14 @@ function faltantesPeriodo(inicio, corte, calc) {
   var pes = filasDe('Pesajes', 9);
   var abiertos = pes.filter(function (f) { return f[8] === 'Abierto' && fmt(f[1]) <= corte; })
     .map(function (f) { return f[4] + ' (' + String(f[5]).split(' · ')[0] + ') · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])); });
+  var abiertosDet = pes.filter(function (f) { return f[8] === 'Abierto' && fmt(f[1]) <= corte; }).map(function (f) { return { id: f[0], texto: f[4] + ' (' + String(f[5]).split(' · ')[0] + ') · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])) }; });
   var reps = filasDe('Reportes', 3), conRep = {}, desde = '9999';
   reps.forEach(function (f) { conRep[f[2]] = 1; if (fmt(f[1]) < desde) desde = fmt(f[1]); });
   var sinReporte = reps.length ? pes.filter(function (f) { var x = fmt(f[1]); return f[8] === 'Cerrado' && x >= desde && x >= inicio && x <= corte && !conRep[f[0]]; })
     .map(function (f) { return f[4] + ' · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])); }) : [];
   var enPlanilla = {}; calc.filas.forEach(function (c) { enPlanilla[c.id] = 1; });
   var pendientes = leerCortadores().filter(function (c) { return c.estado === 'Pendiente' && enPlanilla[c.id]; }).map(function (c) { return c.id + ' ' + c.nombre; });
-  return { abiertos: abiertos, sinReporte: sinReporte, pendientes: pendientes };
+  return { abiertos: abiertos, abiertosDet: abiertosDet, sinReporte: sinReporte, pendientes: pendientes };
 }
 
 function periodosCerrados() {
@@ -856,9 +862,9 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
   var tars = {}; leerTarifas().forEach(function (t) { var x = fmt(t.desde); if (x <= corte) tars[x] = t.tarifa; });
   body.appendParagraph('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' +
     tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId).editAsText().setBold(false).setItalic(false).setForegroundColor('#000000');
-  var conAj = calc.ajuste > 0;
-  var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8); }))
-    .concat(conAj ? ['Ajuste*'] : []).concat(['Libras', 'Monto', 'Firma o huella']);
+  var conAj = false, hayAtr = calc.dias.some(function (x) { return x < inicio; });
+  var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8) + (x < inicio ? '*' : ''); }))
+    .concat(['Libras', 'Monto', 'Firma o huella']);
   var num = function (n) { return n ? String(r1(n)) : ''; };
   var data = [head].concat(calc.filas.map(function (c, i) {
     return [String(i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat(conAj ? [num(c.ajuste)] : [])
@@ -876,7 +882,7 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
     t.getRow(data.length - 1).getCell(c).editAsText().setBold(true);
   }
   for (var r = 1; r < data.length - 1; r++) t.getRow(r).setMinimumHeight(26);
-  if (conAj) body.appendParagraph('* Ajuste: libras de días anteriores que llegaron después del cierre del periodo anterior.').editAsText().setFontSize(8);
+  if (hayAtr) body.appendParagraph('* Días anteriores al inicio del periodo: pesadas ingresadas con fecha atrasada que se pagan en esta planilla.').editAsText().setFontSize(8);
   body.appendParagraph('\n\nPagado por: ______________________________          Revisado por: ______________________________');
   body.appendPageBreak();
   body.appendParagraph('Resumen por zona').setHeading(DocumentApp.ParagraphHeading.HEADING3);
@@ -1101,7 +1107,7 @@ function guardarFoto(r) {
 
 /** Cuando todos los pesajes del día están cerrados y reportados, envía el resumen del día. */
 function intentarResumenDia(fecha) {
-  var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha && f[8] !== 'Anulado'; });
+  var pes = filasDe('Pesajes', 9).filter(function (f) { return fmt(f[1]) === fecha && f[8] !== 'Anulado' && f[8] !== 'Cerrado sin reporte'; });
   if (!pes.length || pes.some(function (f) { return f[8] !== 'Cerrado'; })) return;
   var reps = filasDe('Reportes', 18).filter(function (f) { return fmt(f[1]) === fecha && f[14] !== 'Anulado'; });
   var con = {}; reps.forEach(function (f) { con[f[2]] = 1; });
@@ -1379,4 +1385,45 @@ function acumuladoTalonarios() {
   var o = {};
   filasDe('Talonarios', 20).forEach(function (f) { var n = Number(f[16]); if (n > 0) o[f[19]] = (o[f[19]] || 0) + n; });
   return o;
+}
+
+
+/** Pesadas por día de los últimos 15 días (para avisar si un pesaje atrasado puede ser duplicado). */
+function diasPesados() {
+  var desde = Utilities.formatDate(new Date(Date.now() - 15 * 864e5), TZ, 'yyyy-MM-dd'), o = {};
+  registrosNetos().forEach(function (g) {
+    if (g.fecha < desde) return;
+    var d = o[g.fecha] = o[g.fecha] || { n: 0, lb: 0, zonas: [] };
+    d.n++; d.lb = r1(d.lb + g.libras); if (d.zonas.indexOf(g.zona) < 0) d.zonas.push(g.zona);
+  });
+  return o;
+}
+
+/** El administrador cierra sin reporte o anula un pesaje que quedó abierto en otro teléfono. */
+function apiPesajeAdmin(user, d) {
+  var motivo = String(d.motivo || '').trim();
+  if (motivo.length < 3) return { ok: false, error: 'Escribe el motivo.' };
+  if (d.accion !== 'cerrar' && d.accion !== 'anular') return { ok: false, error: 'Acción no válida.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    var sh = hoja('Pesajes'), v = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 9).getValues() : [];
+    var k = -1; v.forEach(function (f, i) { if (f[0] === d.id) k = i; });
+    if (k < 0) return { ok: false, error: 'No encontré el pesaje.' };
+    if (v[k][8] !== 'Abierto') return { ok: false, error: 'Ese pesaje ya no está abierto.' };
+    var hora = Utilities.formatDate(new Date(), TZ, 'HH:mm'), n = 0;
+    if (d.accion === 'anular') {
+      var reg = hoja('Registros'), filas = [];
+      registrosNetos().filter(function (g) { return g.pesaje === d.id; }).forEach(function (g) {
+        filas.push([Utilities.getUuid(), parseFecha(g.fecha), hora, 'ANULACION', g.cortadorId, g.cortador, '', g.zona, g.libras, g.id,
+          'Pesaje anulado por administración: ' + motivo, user.id, user.nombre, 'Administración', new Date().toISOString(), new Date(), d.id, '']);
+      });
+      if (filas.length) reg.getRange(reg.getLastRow() + 1, 1, filas.length, 18).setValues(filas);
+      n = filas.length;
+    }
+    sh.getRange(k + 2, 8, 1, 2).setValues([[hora, d.accion === 'anular' ? 'Anulado' : 'Cerrado sin reporte']]);
+    bitacora(user.usuario, d.accion === 'anular' ? 'Pesaje anulado (admin)' : 'Pesaje cerrado sin reporte (admin)',
+      v[k][3] + ' · ' + fmt(v[k][1]) + ' · ' + v[k][4] + ' · ' + motivo + (n ? ' · ' + n + ' pesadas anuladas' : ''));
+    borrarCache();
+    return { ok: true, anuladas: n };
+  } finally { lock.releaseLock(); }
 }
