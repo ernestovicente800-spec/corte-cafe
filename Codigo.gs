@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.6.5';
+var VERSION = '1.6.7';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -41,7 +41,8 @@ var HOJAS = {
   Destinos:   ['ID', 'Nombre', 'Tipo', 'Contacto', 'Activo'],
   Transportes:['Placa', 'Licencia', 'Último uso'],
   Reportes:   ['ID', 'Fecha', 'Pesaje', 'Zona', 'Pesador', 'Dispositivo', 'Peso real (lb)', 'Entregas', 'Cortadores', 'Tara', 'Tara (lb)',
-               'Peso enviado (lb)', 'Foto', 'Lectura IA', 'Estado', 'Recibido', 'Observación', 'Destinos'],
+               'Peso enviado (lb)', 'Foto', 'Lectura IA', 'Estado', 'Recibido', 'Observación', 'Destinos', 'Viajes'],
+  Viajes:     ['ID', 'Reporte ID', 'Fecha', 'Zona', 'Viaje', 'Foto', 'Lectura IA', 'Agregado por', 'Agregado', 'Estado'],
   Usuarios:   ['ID', 'Nombre', 'Usuario', 'Permisos', 'Activo', 'Recibe reportes', 'Correo',
                'Telegram chat ID', 'Creado', 'Último acceso', 'Clave (cifrada)', 'Sal'],
   Registros:  ['ID', 'Fecha', 'Hora', 'Tipo', 'Cortador ID', 'Cortador', 'Zona ID', 'Zona', 'Libras',
@@ -187,7 +188,7 @@ function doPost(e) {
     if (a === 'ping') return json({ ok: true, version: VERSION });
     if (a === 'login') return json(apiLogin(req));
 
-    var LECTURA = { bootstrap: 1, datosReportes: 1, telegramReporte: 1, resumen: 1, listar: 1, estadoPeriodo: 1, pdfDatos: 1, planilla: 1, telegramPlanilla: 1, logout: 1 };
+    var LECTURA = { bootstrap: 1, diaCorreccion: 1, datosReportes: 1, telegramReporte: 1, resumen: 1, listar: 1, estadoPeriodo: 1, pdfDatos: 1, planilla: 1, telegramPlanilla: 1, logout: 1 };
     var ESCRITURA = { guardarCortador: 1, guardarZona: 1, eliminarZona: 1, guardarDestino: 1, aprobarCortador: 1, guardarConfig: 1, nuevaTarifa: 1, despacho: 1 };
     if (ESCRITURA[a]) borrarCache();
     var user = validarSesion(req.token);
@@ -198,6 +199,7 @@ function doPost(e) {
       case 'bootstrap':        return json(apiBootstrap(user));
       case 'sync':             return json(apiSync(user, req));
       case 'resumen':          return json(conPermiso(user, 'reportes', function () { return conMemoria('res_' + String(req.fecha || '').slice(0, 10), function () { return apiResumen(req.fecha); }); }));
+      case 'diaCorreccion':    return json(conPermiso(user, 'registrar', function () { return apiDiaCorreccion(user, req.datos || {}); }));
       case 'datosReportes':    return json(conPermiso(user, 'reportes', function () { var c = veCostos(user); return conMemoria('rep_' + (c ? 1 : 0), function () { return apiDatosReportes(c); }); }));
       case 'telegramReporte':  return json(conPermiso(user, 'reportes', function () { return apiTelegramReporte(user, req.datos || {}); }));
       case 'listar':           return json(apiListar(user, req.tipo));
@@ -328,11 +330,11 @@ function apiSync(user, req) {
       var sh = hoja('Registros');
       var existentes = {};
       var anulados = {};
-      var pesajeDe = {}, periodoDe = {};
+      var pesajeDe = {}, periodoDe = {}, orig = {}, recalcular = {};
       if (sh.getLastRow() > 1) {
         var datos = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues();
         datos.forEach(function (f) {
-          existentes[f[0]] = f[3]; pesajeDe[f[0]] = f[16]; periodoDe[f[0]] = f[17];
+          existentes[f[0]] = f[3]; pesajeDe[f[0]] = f[16]; periodoDe[f[0]] = f[17]; orig[f[0]] = f;
           if (f[3] === 'ANULACION' && f[9]) anulados[f[9]] = true;
         });
       }
@@ -354,12 +356,30 @@ function apiSync(user, req) {
         if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'REPORTE') { guardarReportePesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'RECIBO') { var er = guardarRecibo(user, r); if (er) resultado.rechazados.push({ id: r.id, motivo: er }); else resultado.aceptados.push(r.id); return; }
+        if (r.tipo === 'VIAJE') { var ev = guardarViaje(user, r, esAdmin); if (ev) resultado.rechazados.push({ id: r.id, motivo: ev }); else resultado.aceptados.push(r.id); return; }
+        if (r.tipo === 'CORRIGE_ENVIO') { var ee = corregirEnvio(user, r, esAdmin); if (ee) resultado.rechazados.push({ id: r.id, motivo: ee }); else resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'PAGO') { guardarPago(user, r); resultado.aceptados.push(r.id); return; }
         if (existentes[r.id]) { resultado.aceptados.push(r.id); return; }   // ya estaba: no duplicar
+        if (r.tipo === 'CORRECCION') {   // anula la original y guarda la nueva en el mismo paso, o no hace nada
+          var o = orig[r.corrige], ec = !o || o[3] !== 'PESADA' ? 'La pesada a corregir no existe todavía' : anulados[r.corrige] ? 'Esa pesada ya se había corregido o eliminado'
+            : o[17] ? 'Esa pesada ya está en una planilla cerrada' : !r.motivo ? 'Falta el motivo de la corrección' : !esAdmin && !esSuyaDelDia(user, o[11], o[14], r.creado) ? 'Solo un administrador puede corregir esa pesada' : '';
+          var fo = o ? fmt(o[1]) : '';
+          if (!ec) ec = validarRegistro({ tipo: 'PESADA', fecha: fo, libras: r.libras, cortadorId: r.cortadorId, zonaId: r.zonaId }, cortadores, zonas, max, existentes, anulados);
+          if (ec) { resultado.rechazados.push({ id: r.id, motivo: ec }); return; }
+          var cn = cortadores[r.cortadorId], zn = zonas[r.zonaId];
+          var anula = [r.id + '-A', o[1], o[2], 'ANULACION', o[4], o[5], o[6], o[7], -Math.abs(Number(o[8])), r.corrige, 'Corregida: ' + r.motivo, user.id, user.nombre, String(r.dispositivo || ''), String(r.creado || ''), ahora, o[16]];
+          var nueva = [r.id, o[1], o[2], 'PESADA', cn.id, cn.nombre, zn.id, zn.nombre, Number(r.libras), '', 'Corrección de ' + user.nombre + ': antes ' + o[5] + ', ' + o[7] + ', ' + o[8] + ' lb', o[11], o[12], o[13], o[14], ahora, o[16]];
+          nuevas.push(anula, nueva);
+          existentes[r.id] = 'PESADA'; existentes[r.id + '-A'] = 'ANULACION'; anulados[r.corrige] = true; pesajeDe[r.id] = o[16]; orig[r.id] = nueva.concat(['']);
+          if (o[16]) recalcular[o[16]] = 1;
+          bitacora(user.usuario, 'Corregir pesada', fo + ' · ' + o[5] + ' ' + o[8] + ' lb (' + o[7] + ') a ' + cn.nombre + ' ' + r.libras + ' lb (' + zn.nombre + ') · ' + r.motivo);
+          resultado.aceptados.push(r.id); return;
+        }
         var err = validarRegistro(r, cortadores, zonas, max, existentes, anulados);
         if (!err && r.tipo === 'ANULACION' && periodoDe[r.anulaA]) err = 'Esa pesada ya está en una planilla cerrada';
         var yaRep = r.tipo === 'ANULACION' && ((!r.porPesaje && conReporte[r.fecha]) || repPesaje[pesajeDe[r.anulaA]]);
-        if (!err && yaRep && !esAdmin) err = 'El reporte de ese pesaje ya fue enviado: solo un administrador puede eliminar';
+        var oa = r.tipo === 'ANULACION' ? orig[r.anulaA] : null;
+        if (!err && yaRep && !esAdmin && !(oa && esSuyaDelDia(user, oa[11], oa[14], r.creado))) err = 'El reporte de ese pesaje ya fue enviado: solo un administrador puede eliminar';
         if (err) { resultado.rechazados.push({ id: r.id, motivo: err }); return; }
         var c = cortadores[r.cortadorId] || {};
         var z = zonas[r.zonaId] || {};
@@ -371,8 +391,9 @@ function apiSync(user, req) {
           r.anulaA || '', r.motivo || '', user.id, user.nombre, String(r.dispositivo || ''),
           String(r.creado || ''), ahora, String(r.pesajeId || '')
         ]);
-        if (yaRep) { marcarReporteModificado(r.fecha, user.nombre); marcarReportePesaje(pesajeDe[r.anulaA], user.nombre); }
+        if (yaRep) { marcarReporteModificado(r.fecha, user.nombre); if (pesajeDe[r.anulaA]) recalcular[pesajeDe[r.anulaA]] = 1; }
         existentes[r.id] = r.tipo;
+        if (r.tipo === 'PESADA') { pesajeDe[r.id] = String(r.pesajeId || ''); orig[r.id] = nuevas[nuevas.length - 1].concat(['']); }
         if (r.tipo === 'ANULACION') anulados[r.anulaA] = true;
         resultado.aceptados.push(r.id);
       });
@@ -380,6 +401,7 @@ function apiSync(user, req) {
         sh.getRange(sh.getLastRow() + 1, 1, nuevas.length, nuevas[0].length).setValues(nuevas);
         bitacora(user.usuario, 'Sincronización', nuevas.length + ' registros nuevos');
       }
+      Object.keys(recalcular).forEach(function (p) { recalcularEnvio(p, user.nombre, ''); });
     } finally {
       SpreadsheetApp.flush();   // que lo escrito quede firme antes de dar paso a otro teléfono
       lock.releaseLock();
@@ -439,6 +461,9 @@ function apiResumen(fechaTxt) {
   return r;
 }
 
+/** Quintales de café uva que se necesitan para un quintal oro. */
+function uvaPorOro() { return Number(leerConfig().uva_por_oro) || 5; }
+
 function veCostos(user) { return user.permisos.indexOf('costos') >= 0 || user.permisos.indexOf('usuarios') >= 0; }
 
 /** Toda la temporada resumida por día, zona y cortador. La app filtra y dibuja en el teléfono. */
@@ -455,8 +480,8 @@ function apiDatosReportes(costos) {
     var p = r.fecha + '|' + r.usuario; pes[p] = (pes[p] || 0) + r.libras;
   });
   var tal = {}, rec = {}; filasDe('Talonarios', 20).forEach(function (f) { tal[f[0]] = f; }); filasDe('Recibos', 5).forEach(function (f) { rec[f[0]] = f; });
-  var env = filasDe('Reportes', 15).filter(function (f) { return f[0] && f[14] !== 'Anulado' && Number(f[11]) > 0; }).map(function (f) {
-    var t = tal[f[0]], r = rec[f[0]]; return { f: fmt(f[1]), env: Number(f[11]), neto: t && Number(t[16]) > 0 ? Number(t[16]) : null, rec: r && Number(r[4]) > 0 ? Number(r[4]) : null, maq: !!t && t[19] === DESTINO_MAQUILA };
+  var env = listaViajes().filter(function (v) { return Number(v.rep[11]) > 0; }).map(function (v) {
+    var f = v.rep, t = tal[v.id], r = rec[v.id]; return { f: fmt(f[1]), env: v.n === 1 ? Number(f[11]) : 0, neto: t && Number(t[16]) > 0 && !(v.n === 1 && v.llegaron < v.total) ? Number(t[16]) : null, rec: r && Number(r[4]) > 0 ? Number(r[4]) : null, maq: !!t && t[19] === DESTINO_MAQUILA };
   });
   var per = periodoAbierto(), pl = [];
   if (costos) {
@@ -465,7 +490,7 @@ function apiDatosReportes(costos) {
   }
   var av = leerConfig().aviso_cuadre;
   return { ok: true, costos: costos, zonas: zonas, cort: cort, filas: Object.keys(g).map(function (k) { var x = g[k]; x[3] = r1(x[3]); x[5] = r2(x[5]); return x; }),
-    pes: Object.keys(pes).map(function (k) { var i = k.indexOf('|'); return [k.slice(0, i), k.slice(i + 1), r1(pes[k])]; }), env: env, pl: pl, aviso: av === undefined || av === '' ? 2 : Number(av), periodo: per ? fmt(per.inicio) : '' };
+    pes: Object.keys(pes).map(function (k) { var i = k.indexOf('|'); return [k.slice(0, i), k.slice(i + 1), r1(pes[k])]; }), env: env, pl: pl, aviso: av === undefined || av === '' ? 2 : Number(av), oro: uvaPorOro(), periodo: per ? fmt(per.inicio) : '' };
 }
 
 function apiTelegramReporte(user, d) {
@@ -607,7 +632,8 @@ function apiGuardarUsuario(user, d) {
 }
 
 function apiGuardarConfig(user, d) {
-  var permitidas = { finca_nombre: 1, temporada: 1, hora_reporte: 1, libras_max: 1, aviso_cuadre: 1 };
+  var permitidas = { finca_nombre: 1, temporada: 1, hora_reporte: 1, libras_max: 1, aviso_cuadre: 1, uva_por_oro: 1 };
+  if (d.uva_por_oro !== undefined && !(Number(d.uva_por_oro) >= 1 && Number(d.uva_por_oro) <= 20)) return { ok: false, error: 'Quintales uva por quintal oro: escribe un número de 1 a 20.' };
   if (d.aviso_cuadre !== undefined && !(Number(d.aviso_cuadre) >= 0 && Number(d.aviso_cuadre) <= 50 && String(d.aviso_cuadre) !== '')) return { ok: false, error: 'Aviso del cuadre inválido (0 a 50).' };
   if (d.hora_reporte && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.hora_reporte)) return { ok: false, error: 'Hora inválida (usa formato 16:00).' };
   if (d.libras_max && !(Number(d.libras_max) > 0)) return { ok: false, error: 'Máximo de libras inválido.' };
@@ -1072,8 +1098,8 @@ function datosReporteDia(fecha, reps, actualizado) {
   var lista = Object.keys(zonas).map(function (z) { return { nombre: z, libras: r1(zonas[z]), color: orden.indexOf(z) }; }).sort(function (a, b) { return b.libras - a.libras; });
   if (lista.length > 5) lista = lista.slice(0, 4).concat({ nombre: 'Otras zonas', color: -1, libras: r1(lista.slice(4).reduce(function (a, z) { return a + z.libras; }, 0)) });
   var per = periodoAbierto(), temp = acumuladoTalonarios(), ayer = porDia[sumarDia(fecha, -1)];
-  return { fecha: fecha, hoy: fecha === Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), finca: leerConfig().finca_nombre, actualizado: !!actualizado, libras: r1(libras), ayer: ayer ? r1(ayer) : null,
-    personas: Object.keys(gente).length, enviado: r1(reps.reduce(function (a, f) { return a + Number(f[11]); }, 0)), zonas: lista, pagoHoy: r2(pagoHoy),
+  return { fecha: fecha, hoy: fecha === Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), finca: leerConfig().finca_nombre, actualizado: !!actualizado, libras: r1(libras), oro: r2(libras / 100 / uvaPorOro()), ayer: ayer ? r1(ayer) : null,
+    personas: Object.keys(gente).length, enviado: r1(reps.reduce(function (a, f) { return a + Number(f[11]); }, 0)), viajes: listaViajes().filter(function (v) { return fmt(v.rep[1]) === fecha && Number(v.rep[11]) > 0; }).length, zonas: lista, pagoHoy: r2(pagoHoy),
     pendiente: per ? calcularPlanilla(fmt(per.inicio), fecha).monto : null,
     venta: r1(temp[DESTINO_VENTA] || 0), maquila: r1(temp[DESTINO_MAQUILA] || 0) };
 }
@@ -1087,8 +1113,8 @@ function comparaAyer(d) {
 
 function textoReporteDia(d) {
   var t = '☕ <b>' + htmlT(d.finca) + '</b>\n📅 ' + fechaSencilla(d.fecha, true) + (d.actualizado ? ' (corregido)' : '') +
-    '\n\n<b>' + (d.hoy ? 'Hoy cortamos ' : 'Ese día cortamos ') + plural(d.libras, 'libra', 'libras') + ' de café</b>\nSon ' + plural(d.libras / 100, 'quintal', 'quintales') + '.' + (comparaAyer(d) ? '\n' + comparaAyer(d) : '') +
-    '\n\n👥 <b>Personas que pesaron' + (d.hoy ? ' hoy' : '') + ':</b> ' + numT(d.personas) + '\n🚚 <b>Café enviado' + (d.hoy ? ' hoy' : '') + ':</b> ' + plural(d.enviado, 'libra', 'libras') + ', ya con la tara' +
+    '\n\n<b>' + (d.hoy ? 'Hoy cortamos ' : 'Ese día cortamos ') + plural(d.libras, 'libra', 'libras') + ' de café</b>\nSon ' + plural(d.libras / 100, 'quintal', 'quintales') + ' uva, que dan ' + d.oro + ' quintales oro.' + (comparaAyer(d) ? '\n' + comparaAyer(d) : '') +
+    '\n\n👥 <b>Personas que pesaron' + (d.hoy ? ' hoy' : '') + ':</b> ' + numT(d.personas) + '\n🚚 <b>Café enviado' + (d.hoy ? ' hoy' : '') + ':</b> ' + plural(d.enviado, 'libra', 'libras') + (d.viajes > 1 ? ' en ' + d.viajes + ' viajes' : '') + ', ya con la tara' +
     '\n\n📍 <b>Libras cortadas en cada zona</b>\n' + d.zonas.map(function (z) { return htmlT(z.nombre) + ': ' + plural(z.libras, 'libra', 'libras'); }).join('\n') +
     '\n\n💵 <b>Pago a los cortadores</b>\nPor lo de ' + (d.hoy ? 'hoy' : 'ese día') + ': ' + dinero(d.pagoHoy) + (d.pendiente === null ? '' : '\nTotal pendiente de esta planilla: ' + dinero(d.pendiente));
   if (d.venta + d.maquila > 0) t += '\n\n🏆 <b>Café entregado en toda la temporada</b>\nPara vender: ' + plural(d.venta, 'libra', 'libras') + '\nPara maquila: ' + plural(d.maquila, 'libra', 'libras') + '\n<b>Total: ' + plural(d.venta + d.maquila, 'libra', 'libras') + '</b>';
@@ -1153,11 +1179,12 @@ function imagenReporteDia(d) {
   var lib = numT(d.libras), corto = lib.length > 7;
   numero(lib, 60, 323, corto ? 100 : 122, { color: B });
   numero(Number(d.libras) === 1 ? 'libra de café' : 'libras de café', 60 + anchoNumero(lib, corto ? 100 : 122) + 14, 323, 50, { color: B, peso: 700, ancho: 520 });
-  texto('Son ' + plural(d.libras / 100, 'quintal', 'quintales') + '.  ' + comparaAyer(d), 60, 384, 32, { peso: 500, color: B, ancho: 980 });
+  texto(plural(d.libras / 100, 'quintal', 'quintales') + ' uva  =  ' + d.oro + ' quintales oro', 60, 373, 31, { peso: 600, color: B, ancho: 980 });
+  if (comparaAyer(d)) texto(comparaAyer(d), 60, 413, 27, { peso: 500, color: B, ancho: 980 });
   texto('Personas que pesaron' + (d.hoy ? ' hoy' : ''), 76, 491, 30, { peso: 600, color: '#5a4033', ancho: 450 });
   texto('Café enviado' + (d.hoy ? ' hoy' : ''), 584, 491, 30, { peso: 600, color: '#5a4033', ancho: 450 });
   numero(numT(d.personas), 76, 568, 66, { ancho: 430 }); texto(Number(d.personas) === 1 ? 'cortador' : 'cortadores', 76, 612, 27, { color: G, ancho: 430 });
-  numero(numT(d.enviado), 584, 568, 66, { ancho: 430 }); texto('libras, ya con la tara', 584, 612, 27, { color: G, ancho: 430 });
+  numero(numT(d.enviado), 584, 568, 66, { ancho: 430 }); texto(d.viajes > 1 ? 'libras en ' + d.viajes + ' viajes, con la tara' : 'libras, ya con la tara', 584, 612, 27, { color: G, ancho: 430 });
   var max = Math.max.apply(null, d.zonas.map(function (z) { return z.libras; }).concat(1)), paso = Math.min(70, 250 / Math.max(d.zonas.length, 1));
   d.zonas.forEach(function (z, i) {
     var cy = 751 + (250 - paso * d.zonas.length) / 2 + paso * (i + 0.5), an = Math.max(6, z.libras / max * 440);
@@ -1254,14 +1281,130 @@ function pesajesConReporte() {
   return o;
 }
 
-function marcarReportePesaje(pesajeId, quien) {
-  if (!pesajeId) return;
-  var sh = hoja('Reportes');
-  if (sh.getLastRow() < 2) return;
-  sh.getRange(2, 3, sh.getLastRow() - 1, 1).getValues().forEach(function (f, k) {
-    if (f[0] === pesajeId) sh.getRange(k + 2, 17).setValue('Modificado: pesada eliminada por ' + quien);
+// ── Viajes: un pesaje puede salir en varios viajes, cada uno con su talonario y su recibo ──
+// El viaje 1 es la fila de Reportes; los demás están en la hoja Viajes.
+function viajesExtra(todos, reporteId) { return todos.filter(function (v) { return v[1] === reporteId && v[9] !== 'Quitado'; }).sort(function (a, b) { return a[4] - b[4]; }); }
+
+/** Lista de todos los viajes de los reportes vigentes. */
+function listaViajes() {
+  var ex = filasDe('Viajes', 10), o = [];
+  filasDe('Reportes', 19).forEach(function (f, i) {
+    if (!f[0] || f[14] === 'Anulado') return;
+    var l = viajesExtra(ex, f[0]), total = Math.max(Number(f[18]) || 1, 1 + l.length);
+    o.push({ id: f[0], rep: f, n: 1, total: total, llegaron: 1 + l.length, foto: f[12], lectura: f[13], hoja: 'Reportes', fila: i + 2, cFoto: 13, cLect: 14 });
+    l.forEach(function (v) { o.push({ id: v[0], rep: f, n: Number(v[4]), total: total, llegaron: 1 + l.length, foto: v[5], lectura: v[6], hoja: 'Viajes', fila: ex.indexOf(v) + 2, cFoto: 6, cLect: 7 }); });
+  });
+  return o;
+}
+function viajeDe(id) { return listaViajes().filter(function (v) { return v.id === id; })[0]; }
+
+/** Compara la suma de los talonarios de todos los viajes con el peso enviado, y actualiza talonarios y recibos. */
+function compararViajes(reporteId) {
+  var l = listaViajes().filter(function (v) { return v.rep[0] === reporteId; }); if (!l.length) return null;
+  var tal = filasDe('Talonarios', 25), st = hoja('Talonarios'), env = Number(l[0].rep[11]), total = l[0].total, suma = 0, leidos = 0, filas = {};
+  tal.forEach(function (t, i) { filas[t[0]] = { t: t, i: i }; });
+  l.forEach(function (v) { var x = filas[v.id]; if (x && Number(x.t[16]) > 0) { suma += Number(x.t[16]); leidos++; } });
+  var listo = leidos === total, dif = listo ? r1(suma - env) : '', estado = !listo ? 'Viajes leídos: ' + leidos + ' de ' + total : (Math.abs(dif) > 0.5 ? 'Revisar: diferencia' : 'Coincide') + (total > 1 ? ' (' + total + ' viajes)' : '');
+  l.forEach(function (v) {
+    var x = filas[v.id], neto = x ? Number(x.t[16]) || 0 : 0;
+    if (neto) {
+      st.getRange(x.i + 2, 21, 1, 3).setValues([[env, dif, estado]]);
+      if (String(v.lectura).indexOf('N° ') === 0) hoja(v.hoja).getRange(v.fila, v.cLect).setValue(resumenLectura(x.t, estado));
+    }
+    actualizarRecibo(v.id, neto || (total === 1 ? env : ''));
+  });
+  borrarCache(); marcarCambio();   // Recibos y Reportes deben ver el cambio de inmediato
+  return { total: total, leidos: leidos, suma: r1(suma), env: env, dif: dif, listo: listo, estado: estado };
+}
+function resumenLectura(t, estado) { return 'N° ' + (t[3] || '¿?') + ' · neto ' + t[16] + ' lb · ' + (t[19] === DESTINO_MAQUILA ? 'Maquila' : 'Venta') + ' · ' + estado; }
+
+/** Agrega otro viaje a un envío (al hacer el reporte o después, desde Corregir). Devuelve el motivo si no se puede. */
+function guardarViaje(user, r, esAdmin) {
+  if (filasDe('Viajes', 1).some(function (v) { return v[0] === r.id; })) return '';
+  var v = viajeDe(r.reporteId); if (!v || v.hoja !== 'Reportes') return 'No encontré el envío de ese viaje';
+  var f = v.rep, dia = diaDe(r.creado);
+  if (!esAdmin && !(f[4] === user.nombre && (r.n || (dia && (fmt(f[15]) === dia || fmt(f[1]) === dia))))) return 'Solo un administrador puede agregar ese viaje';
+  if (!r.foto) return 'Falta la foto del talonario';
+  var n = Number(r.n) || v.total + 1, url = guardarFoto({ foto: r.foto, fecha: fmt(f[1]), zonaNombre: f[3], hora: r.hora }, 'Envio_viaje' + n + '_');
+  hoja('Viajes').appendRow([r.id, f[0], f[1], f[3], n, url, 'Pendiente', user.nombre, new Date(), 'Activo']);
+  if (n > (Number(f[18]) || 1)) hoja('Reportes').getRange(v.fila, 19).setValue(n);
+  compararViajes(f[0]); pedirReporteCorregido(fmt(f[1]));
+  bitacora(user.usuario, 'Agregar viaje', fmt(f[1]) + ' · ' + f[3] + ' · viaje ' + n);
+  return '';
+}
+
+// ── Correcciones ──
+function diaDe(x) { var d = new Date(x); return isNaN(d.getTime()) ? '' : fmt(d); }
+/** El pesador puede corregir lo que él mismo registró ese día. */
+function esSuyaDelDia(user, usuarioId, creado, creadoCorreccion) { var d = diaDe(creadoCorreccion); return usuarioId === user.id && d !== '' && diaDe(creado) === d; }
+
+/** Vuelve a calcular el reporte de un pesaje después de corregir sus pesadas o su tara. */
+function recalcularEnvio(pesajeId, quien, tara) {
+  var sh = hoja('Reportes'), k = -1, f = null;
+  filasDe('Reportes', 18).forEach(function (x, i) { if (x[2] === pesajeId && x[14] !== 'Anulado') { k = i; f = x; } });
+  if (!f) return;   // el pesaje todavía no tiene reporte: no hay nada que recalcular
+  var ps = registrosNetos().filter(function (g) { return g.pesaje === pesajeId; }), gente = {}; ps.forEach(function (g) { gente[g.cortadorId] = 1; });
+  var real = r1(ps.reduce(function (a, g) { return a + g.libras; }, 0)), txt = String(tara || f[9] || '0%'); if (typeof f[9] === 'number' && !tara) txt = (f[9] * 100) + '%';
+  var v = parseFloat(txt) || 0, env = real > 0 ? Math.ceil(Math.round((real + (/lb/.test(txt) ? v : real * v / 100)) * 1000) / 1000) : 0;
+  sh.getRange(k + 2, 7, 1, 6).setValues([[real, ps.length, Object.keys(gente).length, txt, r1(env - real), env]]);
+  sh.getRange(k + 2, 17).setValue('Corregido por ' + quien + ' el ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm') + (Number(f[11]) !== env ? ' (antes enviado ' + f[11] + ' lb)' : ''));
+  compararViajes(f[0]);
+  pedirReporteCorregido(fmt(f[1]));
+}
+
+function actualizarRecibo(reporteId, env) {
+  filasDe('Recibos', 9).forEach(function (x, i) {
+    if (x[0] !== reporteId) return;
+    var dif = x[4] === '' || env === '' ? '' : r1(Number(x[4]) - env);
+    hoja('Recibos').getRange(i + 2, 6, 1, 3).setValues([[env, dif, !x[8] ? 'Falta foto' : x[4] === '' ? 'Falta anotar libras' : dif === '' ? 'Falta leer el talonario' : dif === 0 ? 'Coincide' : 'Diferencia']]);
   });
 }
+
+/** Si ese día ya se había reportado, se vuelve a mandar con la palabra (corregido). */
+function pedirReporteCorregido(fecha) {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('resumen_' + fecha)) p.setProperty('corregido_' + fecha, '1');
+  p.setProperty('cola_' + fecha, String(Date.now()));
+}
+
+/** Cambia la foto o la tara de un envío ya reportado. Devuelve el motivo si no se puede. */
+function corregirEnvio(user, r, esAdmin) {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('hecho_' + r.id)) return '';   // ya se aplicó: el teléfono lo mandó dos veces
+  var v = viajeDe(r.reporteId); if (!v) return 'No encontré ese envío';
+  var f = v.rep, dia = diaDe(r.creado), nom = v.total > 1 ? ' · viaje ' + v.n : '';
+  if (!esAdmin && !(f[4] === user.nombre && dia && (fmt(f[15]) === dia || fmt(f[1]) === dia))) return 'Solo un administrador puede corregir ese envío';
+  if (!r.motivo) return 'Falta el motivo de la corrección';
+  if (r.tara && (v.hoja !== 'Reportes' || !/^\d+(\.\d+)?( lb|%)$/.test(r.tara))) return 'Tara no válida';
+  if (r.quitar && v.hoja !== 'Viajes') return 'El primer viaje no se puede quitar: cambia su foto';
+  if (r.foto) {
+    var url = guardarFoto({ foto: r.foto, fecha: fmt(f[1]), zonaNombre: f[3], hora: r.hora }, 'Envio_corregido_');
+    hoja(v.hoja).getRange(v.fila, v.cFoto, 1, 2).setValues([[url, 'Pendiente']]); p.deleteProperty('ia_' + v.id);
+  }
+  if (r.quitar) { hoja('Viajes').getRange(v.fila, 10).setValue('Quitado'); hoja('Reportes').getRange(viajeDe(f[0]).fila, 19).setValue(Math.max(1, v.total - 1)); }
+  if (r.foto || r.quitar) filasDe('Talonarios', 1).forEach(function (t, i) { if (t[0] === v.id) { hoja('Talonarios').getRange(i + 2, 17).setValue(''); hoja('Talonarios').getRange(i + 2, 22, 1, 2).setValues([['', r.quitar ? 'Viaje quitado' : 'Foto cambiada: se vuelve a leer']]); } });
+  recalcularEnvio(f[2], user.nombre, r.tara || '');
+  p.setProperty('hecho_' + r.id, '1');
+  bitacora(user.usuario, 'Corregir envío', fmt(f[1]) + ' · ' + f[3] + nom + (r.quitar ? ' · viaje quitado (foto: ' + v.foto + ')' : '') + (r.foto ? ' · foto nueva (antes: ' + (v.foto || 'sin foto') + ')' : '') + (r.tara ? ' · tara ' + f[9] + ' a ' + r.tara : '') + ' · ' + r.motivo);
+  return '';
+}
+
+/** Pesadas y envíos de un día, para la pantalla Corregir. El pesador solo recibe lo suyo registrado hoy. */
+function apiDiaCorreccion(user, d) {
+  var fecha = String(d.fecha || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { ok: false, error: 'Fecha inválida' };
+  var esAdmin = user.permisos.indexOf('usuarios') >= 0, hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), filas = filasDe('Registros', 18), an = {}, neto = {};
+  filas.forEach(function (f) { if (f[3] === 'ANULACION') an[f[9]] = 1; });
+  filasDe('Talonarios', 17).forEach(function (t) { if (Number(t[16]) > 0) neto[t[0]] = Number(t[16]); });
+  return { ok: true, fecha: fecha,
+    pesadas: filas.filter(function (f) { return f[3] === 'PESADA' && !an[f[0]] && fmt(f[1]) === fecha && (esAdmin || (f[11] === user.id && diaDe(f[14]) === hoy)); }).map(function (f) {
+      return { id: f[0], hora: horaHoja(f[2]), cortadorId: f[4], cortadorNombre: f[5], zonaId: f[6], zonaNombre: f[7], libras: Number(f[8]), usuarioId: f[11], usuarioNombre: f[12], creado: String(f[14] instanceof Date ? f[14].toISOString() : f[14]), pesajeId: f[16], periodo: f[17] };
+    }),
+    envios: listaViajes().filter(function (v) { var f = v.rep; return fmt(f[1]) === fecha && Number(f[6]) > 0 && (esAdmin || (f[4] === user.nombre && (fmt(f[15]) === hoy || fecha === hoy))); }).map(function (v) {
+      var f = v.rep;
+      return { id: v.id, n: v.n, total: v.total, zona: f[3], real: Number(f[6]), enviado: Number(f[11]), tara: typeof f[9] === 'number' ? r2(f[9] * 100) + '%' : String(f[9] || '0%'), foto: !!v.foto, url: esAdmin ? v.foto : '', lectura: /^(Pendiente|Error)/.test(v.lectura) ? 'todavía no se ha leído' : String(v.lectura || ''), neto: neto[v.id] || 0 };
+    }) };
+}
+function horaHoja(h) { return h instanceof Date ? Utilities.formatDate(h, TZ, 'HH:mm') : String(h || ''); }
 
 function guardarReportePesaje(user, r) {
   var sh = hoja('Reportes');
@@ -1273,8 +1416,11 @@ function guardarReportePesaje(user, r) {
   sh.appendRow([r.id, parseFecha(r.fecha), r.pesajeId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), Number(r.pesoReal),
     Number(r.entregas || 0), Number(r.cortadores || 0), r.taraTipo === 'lb' ? r.taraValor + ' lb' : r.taraValor + '%', Number(r.taraLb),
     Number(r.pesoEnviado), url, url ? 'Pendiente' : '', 'Recibido', new Date(), obs,
-    (r.destinos || []).filter(function (x) { return x.nombre && Number(x.lb) > 0; }).map(function (x) { return x.nombre + ': ' + r1(x.lb) + ' lb'; }).join(' · ')]);
+    (r.destinos || []).filter(function (x) { return x.nombre && Number(x.lb) > 0; }).map(function (x) { return x.nombre + ': ' + r1(x.lb) + ' lb'; }).join(' · '), Math.max(1, Number(r.viajes) || 1)]);
   borrarCache();
+  // Si corrigieron pesadas después de hacer el reporte y la corrección llegó antes, el reporte se recalcula
+  var reg = filasDe('Registros', 17), delPesaje = {}; reg.forEach(function (f) { if (f[16] === r.pesajeId) delPesaje[f[0]] = 1; });
+  if (reg.some(function (f) { return f[3] === 'ANULACION' && delPesaje[f[9]] && new Date(f[14]) > new Date(r.creado); })) recalcularEnvio(r.pesajeId, user.nombre, '');
   bitacora(user.usuario, 'Reporte de pesaje', r.zonaNombre + ' · ' + r.pesoEnviado + ' lb');
   // El correo y Telegram salen en el siguiente turno del disparador, para no hacer esperar al teléfono
   PropertiesService.getScriptProperties().setProperty('cola_' + r.fecha, String(Date.now()));
@@ -1293,15 +1439,16 @@ function guardarFoto(r, prefijo) {
 /** Envíos sin recibo (falta 'foto') o con recibo sin libras anotadas (falta 'libras'). */
 function recibosPendientes() {
   var rec = {}; filasDe('Recibos', 9).forEach(function (f) { rec[f[0]] = f; });
-  return filasDe('Reportes', 15).filter(function (f) { return f[0] && f[14] !== 'Anulado' && Number(f[11]) > 0 && (!rec[f[0]] || !rec[f[0]][8] || rec[f[0]][4] === ''); })
-    .map(function (f) { var x = rec[f[0]]; return { id: f[0], fecha: fmt(f[1]), zona: f[3], enviado: Number(f[11]), falta: x && x[8] ? 'libras' : 'foto' }; })
-    .sort(function (a, b) { return a.fecha < b.fecha ? -1 : 1; });
+  var neto = {}; filasDe('Talonarios', 17).forEach(function (t) { if (Number(t[16]) > 0) neto[t[0]] = Number(t[16]); });
+  return listaViajes().filter(function (v) { var x = rec[v.id]; return Number(v.rep[11]) > 0 && (!x || !x[8] || x[4] === ''); })
+    .map(function (v) { var x = rec[v.id]; return { id: v.id, fecha: fmt(v.rep[1]), zona: v.rep[3], viaje: v.total > 1 ? v.n : 0, enviado: v.total > 1 ? neto[v.id] || 0 : Number(v.rep[11]), falta: x && x[8] ? 'libras' : 'foto' }; })
+    .sort(function (a, b) { return a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : a.viaje - b.viaje; });
 }
 
 /** Guarda o completa el recibo de un envío. Lo que venga vacío no borra lo que ya estaba. Devuelve el motivo si no se puede. */
 function guardarRecibo(user, r) {
-  var rep = filasDe('Reportes', 15).filter(function (f) { return f[0] === r.reporteId; })[0];
-  if (!rep) return 'No encontré el envío de ese recibo';
+  var via = viajeDe(r.reporteId); if (!via) return 'No encontré el envío de ese recibo';
+  var rep = via.rep;
   var libras = r.libras === '' || r.libras == null ? '' : Number(r.libras);
   if (libras !== '' && !(libras > 0)) return 'Libras del recibo no válidas';
   var sh = hoja('Recibos'), filas = filasDe('Recibos', 12), k = -1;
@@ -1310,16 +1457,17 @@ function guardarRecibo(user, r) {
   if (r.foto) url = guardarFoto({ foto: r.foto, fecha: fmt(rep[1]), zonaNombre: rep[3], hora: r.hora }, 'Recibo_');
   if (libras === '' && antes) libras = antes[4];
   var tal = filasDe('Talonarios', 17).filter(function (f) { return f[0] === r.reporteId && Number(f[16]) > 0; })[0];
-  var env = tal ? Number(tal[16]) : Number(rep[11]);   // manda el talonario; si no se ha leído, el peso de la app
-  var dif = libras === '' ? '' : r1(libras - env), estado = !url ? 'Falta foto' : libras === '' ? 'Falta anotar libras' : dif === 0 ? 'Coincide' : 'Diferencia';
+  var env = tal ? Number(tal[16]) : via.total > 1 ? '' : Number(rep[11]);   // manda el talonario; si no se ha leído, el peso de la app
+  var dif = libras === '' || env === '' ? '' : r1(libras - env), estado = !url ? 'Falta foto' : libras === '' ? 'Falta anotar libras' : dif === '' ? 'Falta leer el talonario' : dif === 0 ? 'Coincide' : 'Diferencia';
   var fila = [r.reporteId, rep[1], rep[3], String(r.numero || (antes ? antes[3] : '') || ''), libras, env, dif, estado, url, user.nombre, new Date(), obs];
   if (k < 0) sh.appendRow(fila); else sh.getRange(k + 2, 1, 1, fila.length).setValues([fila]);
   borrarCache();
   bitacora(user.usuario, 'Recibo del beneficio', fmt(rep[1]) + ' · ' + rep[3] + ' · ' + (libras === '' ? 'sin libras' : libras + ' lb') + ' · ' + estado);
   if (libras !== '' && (!antes || antes[4] !== libras)) {
-    var pie = '\nEnvío del ' + fechaSencilla(fmt(rep[1])) + ' · ' + htmlT(rep[3]) + (fila[3] ? '\nRecibo N° ' + htmlT(fila[3]) : '');
+    var pie = '\nEnvío del ' + fechaSencilla(fmt(rep[1])) + ' · ' + htmlT(rep[3]) + (via.total > 1 ? ' · viaje ' + via.n : '') + (fila[3] ? '\nRecibo N° ' + htmlT(fila[3]) : '');
     try {
-      enviarTelegram(dif === 0 ? '✅ <b>El beneficio recibió todo el café</b>\nRecibió ' + plural(libras, 'libra', 'libras') + ', lo mismo que enviamos.' + pie
+      enviarTelegram(dif === '' ? '🧾 <b>El beneficio recibió ' + plural(libras, 'libra', 'libras') + '</b>\nEl talonario de ese viaje todavía no se ha leído, así que aún no se compara.' + pie
+        : dif === 0 ? '✅ <b>El beneficio recibió todo el café</b>\nRecibió ' + plural(libras, 'libra', 'libras') + ', lo mismo que enviamos.' + pie
         : '⚠️ <b>El beneficio recibió un peso diferente</b>\nNosotros enviamos: ' + plural(env, 'libra', 'libras') + '\nEl beneficio recibió: ' + plural(libras, 'libra', 'libras') +
           '\n<b>' + (dif < 0 ? 'Faltan ' : 'Hay de más ') + plural(Math.abs(dif), 'libra', 'libras') + '</b>' + pie);
     } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
@@ -1339,7 +1487,7 @@ function avisarRecibos() {
 
 function textoRecibos(pen) {
   return '🧾 <b>' + (pen.length === 1 ? 'Falta 1 recibo del beneficio' : 'Faltan ' + pen.length + ' recibos del beneficio') + '</b>\n\n' + pen.slice(0, 15).map(function (x) {
-    return '• ' + fechaSencilla(x.fecha) + ' · ' + htmlT(x.zona) + ' · enviamos ' + plural(x.enviado, 'libra', 'libras') + (x.falta === 'libras' ? ' (falta anotar las libras)' : '');
+    return '• ' + fechaSencilla(x.fecha) + ' · ' + htmlT(x.zona) + (x.viaje ? ' · viaje ' + x.viaje : '') + (x.enviado ? ' · enviamos ' + plural(x.enviado, 'libra', 'libras') : '') + (x.falta === 'libras' ? ' (falta anotar las libras)' : '');
   }).join('\n') + (pen.length > 15 ? '\n… y ' + (pen.length - 15) + ' más' : '') + '\n\nEntra a la app, toca <b>Recibos del beneficio</b> y agrega la foto.';
 }
 
@@ -1351,7 +1499,7 @@ function intentarResumenDia(fecha) {
   var con = {}; reps.forEach(function (f) { con[f[2]] = 1; });
   if (pes.some(function (f) { return !con[f[0]]; })) return;
   var p = PropertiesService.getScriptProperties(), k = 'resumen_' + fecha, antes = Number(p.getProperty(k) || 0);
-  if (antes >= reps.length) return;
+  if (antes >= reps.length && !p.getProperty('corregido_' + fecha)) return;
   var porZona = {}, porPesador = {};
   registrosNetos().filter(function (g) { return g.fecha === fecha; }).forEach(function (g) {
     porZona[g.zona] = (porZona[g.zona] || 0) + g.libras; porPesador[g.usuario] = (porPesador[g.usuario] || 0) + g.libras;
@@ -1362,14 +1510,14 @@ function intentarResumenDia(fecha) {
   var txt = cfg.finca_nombre + '\nResumen del día · ' + fechaTexto(fecha) + (antes ? ' (actualizado)' : '') + '\n\nPesajes:\n' +
     reps.map(function (f) { return '  • ' + f[3] + ' · ' + f[4] + ': real ' + f[6] + ' lb · tara ' + f[9] + ' · enviado ' + f[11] + ' lb' + (f[16] ? ' (' + f[16] + ')' : ''); }).join('\n') +
     '\n\nPESO REAL: ' + real + ' lb\nPESO ENVIADO: ' + env + ' lb\n\nTotal por zona:\n' + lineas(porZona) + '\n\nPesador:\n' + lineas(porPesador) +
-    '\n\nFotos de envío:\n' + (reps.filter(function (f) { return f[12]; }).map(function (f) { return '  ' + f[3] + ': ' + f[12]; }).join('\n') || '  —');
+    '\n\nFotos de envío:\n' + (listaViajes().filter(function (v) { return fmt(v.rep[1]) === fecha && v.foto; }).map(function (v) { return '  ' + v.rep[3] + (v.total > 1 ? ' (viaje ' + v.n + ')' : '') + ': ' + v.foto; }).join('\n') || '  —');
   var correos = leerUsuarios().filter(function (u) { return u.activo && u.recibeReportes && u.correo; }).map(function (u) { return u.correo; });
   if (correos.length) {
     try { MailApp.sendEmail(correos.join(','), 'Resumen del día ' + fechaTexto(fecha) + ' · ' + cfg.finca_nombre, txt); }
     catch (e) { bitacora('Sistema', 'Error correo resumen', e.message); }
   }
   try { enviarReporteDia(datosReporteDia(fecha, reps, antes)); } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
-  p.setProperty(k, String(reps.length));
+  p.setProperty(k, String(reps.length)); p.deleteProperty('corregido_' + fecha);
   bitacora('Sistema', 'Resumen del día', fecha + ' · ' + reps.length + ' pesaje(s) · ' + env + ' lb enviadas');
 }
 
@@ -1554,6 +1702,7 @@ function instalarLecturaIA() {
 
 /** Disparador cada 10 minutos: lee talonarios y después envía los resúmenes que estén en cola. */
 function procesarLecturas() {
+  asegurarEsquema();
   try { leerPendientes(); } catch (e) { bitacora('Sistema', 'Error lecturas', e.message); }
   enviarResumenesEnCola();
   try { avisarRecibos(); } catch (e) { bitacora('Sistema', 'Error aviso de recibos', e.message); }
@@ -1566,7 +1715,8 @@ function enviarResumenesEnCola() {
   try {
     claves.forEach(function (k) {
       var fecha = k.slice(5);
-      var leyendo = p.getProperty('GEMINI_KEY') && filasDe('Reportes', 15).some(function (f) { return fmt(f[1]) === fecha && f[13] === 'Pendiente' && f[12] && f[14] !== 'Anulado'; });
+      var leyendo = p.getProperty('GEMINI_KEY') && listaViajes().some(function (v) { return fmt(v.rep[1]) === fecha && ((v.lectura === 'Pendiente' && v.foto) || v.llegaron < v.total); });
+      if (p.getProperty('corregido_' + fecha) && Date.now() - Number(todo[k]) < 4 * 60000) return;   // por si vienen más correcciones seguidas
       if (leyendo && Date.now() - Number(todo[k]) < 30 * 60000) return;   // esperar el talonario del día, 30 minutos como máximo
       if (p.getProperty(k) === todo[k]) p.deleteProperty(k);
       try { intentarResumenDia(fecha); } catch (e) { bitacora('Sistema', 'Error resumen', e.message); }
@@ -1582,24 +1732,20 @@ function leerPendientes() {
   if (!p.getProperty('GEMINI_KEY')) return;
   var lock = candadoTareas(); if (!lock.tryLock(1000)) return;
   try {
-    var sh = hoja('Reportes'); if (sh.getLastRow() < 2) return;
-    var filas = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues(), hechos = 0;
-    for (var i = 0; i < filas.length && hechos < 5; i++) {
-      var f = filas[i];
-      if (f[13] !== 'Pendiente' || !f[12] || f[14] === 'Anulado') continue;
-      hechos++;
-      var kInt = 'ia_' + f[0], intentos = Number(p.getProperty(kInt) || 0);
+    listaViajes().filter(function (v) { return v.lectura === 'Pendiente' && v.foto; }).slice(0, 5).forEach(function (v) {
+      var kInt = 'ia_' + v.id, intentos = Number(p.getProperty(kInt) || 0);
       try {
-        var t = leerTalonario(f[12]);
-        var res = guardarTalonario(f, t);
-        sh.getRange(i + 2, 14).setValue(res.resumen);
+        var t = leerTalonario(v.foto), ahora = viajeDe(v.id);
+        if (!ahora || ahora.foto !== v.foto) return;   // cambiaron o quitaron la foto mientras se leía
+        var res = guardarTalonario(ahora, t);
+        hoja(ahora.hoja).getRange(ahora.fila, ahora.cLect).setValue(res.resumen);
         p.deleteProperty(kInt);
       } catch (e) {
-        if (/^Gemini (429|5\d\d)/.test(e.message)) continue;   // Google saturado: no cuenta como intento, se prueba en el siguiente turno
-        if (intentos + 1 >= 3) { sh.getRange(i + 2, 14).setValue('Error: ' + String(e.message).slice(0, 120)); p.deleteProperty(kInt); bitacora('Sistema', 'Error lectura IA', e.message); }
+        if (/^Gemini (429|5\d\d)/.test(e.message)) return;   // Google saturado: no cuenta como intento, se prueba en el siguiente turno
+        if (intentos + 1 >= 3) { hoja(v.hoja).getRange(v.fila, v.cLect).setValue('Error: ' + String(e.message).slice(0, 120)); p.deleteProperty(kInt); bitacora('Sistema', 'Error lectura IA', e.message); }
         else p.setProperty(kInt, String(intentos + 1));
       }
-    }
+    });
   } finally { lock.releaseLock(); }
 }
 
@@ -1630,22 +1776,26 @@ function leerTalonario(urlFoto) {
 
 function numIA(v) { var n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isNaN(n) ? '' : n; }
 
-function guardarTalonario(f, t) {
-  var obs = String(t.observaciones || '').trim();
+function guardarTalonario(v, t) {
+  var f = v.rep, obs = String(t.observaciones || '').trim();
   var destino = /maquila/i.test(obs) ? DESTINO_MAQUILA : DESTINO_VENTA;
-  var neto = numIA(t.peso_neto), env = Number(f[11]), dif = neto === '' ? '' : r1(neto - env);
-  var estado = neto === '' ? 'Revisar: peso no legible' : Math.abs(dif) > 0.5 ? 'Revisar: diferencia' : 'Coincide';
-  hoja('Talonarios').appendRow([f[0], f[1], f[3], String(t.numero_talonario || ''), String(t.fecha || ''), String(t.envio_no || ''), t.remitente || '',
+  var neto = numIA(t.peso_neto), estado = 'Revisar: peso no legible';
+  var filaT = [v.id, f[1], f[3], String(t.numero_talonario || ''), String(t.fecha || ''), String(t.envio_no || ''), t.remitente || '',
     String(t.codigo_cooperativa || ''), numIA(t.sacos), t.tipo_cafe || '', t.calidad || '', t.motorista || '', String(t.placa || ''), String(t.licencia || ''),
-    numIA(t.peso_bruto), numIA(t.tara), neto, String(t.hora_salida || ''), obs, destino, env, dif, estado, new Date(), f[12]]);
-  var num = '\nTalonario N° ' + htmlT(t.numero_talonario || '¿?') + ' · ' + fechaSencilla(fmt(f[1])) + ' · ' + htmlT(f[3]);
+    numIA(t.peso_bruto), numIA(t.tara), neto, String(t.hora_salida || ''), obs, destino, Number(f[11]), '', estado, new Date(), v.foto];
+  var kT = filasDe('Talonarios', 1).map(function (x) { return x[0]; }).indexOf(v.id);
+  if (kT < 0) hoja('Talonarios').appendRow(filaT); else hoja('Talonarios').getRange(kT + 2, 1, 1, filaT.length).setValues([filaT]);
+  var g = compararViajes(f[0]), env = g.env, dif = g.dif, varios = g.total > 1; if (neto !== '') estado = g.estado;
+  var num = '\nTalonario N° ' + htmlT(t.numero_talonario || '¿?') + ' · ' + fechaSencilla(fmt(f[1])) + ' · ' + htmlT(f[3]) + (varios ? ' · viaje ' + v.n + ' de ' + g.total : '');
   var para = 'Este café es para ' + (destino === DESTINO_MAQUILA ? 'Café Maculata' : 'vender al beneficio') + '.';
-  var msg = neto === '' ? '⚠️ <b>Hay que revisar: no se lee el peso del talonario</b>\nLa app dice: ' + plural(env, 'libra', 'libras') + '\n' + para + num
-    : estado === 'Coincide' ? '✅ <b>El talonario coincide con la app</b>\nLos dos dicen ' + plural(neto, 'libra', 'libras') + '.\n' + para + num
-    : '⚠️ <b>Hay que revisar: los pesos no son iguales</b>\nLa app dice: ' + plural(env, 'libra', 'libras') + '\nEl talonario dice: ' + plural(neto, 'libra', 'libras') +
-      '\n<b>El talonario tiene ' + plural(Math.abs(dif), 'libra', 'libras') + (dif < 0 ? ' menos' : ' más') + '</b>\n' + para + num;
+  var dice = varios ? 'Los ' + g.total + ' talonarios suman: ' : 'El talonario dice: ';
+  var msg = neto === '' ? '⚠️ <b>Hay que revisar: no se lee el peso del talonario</b>\nLa app dice: ' + plural(env, 'libra', 'libras') + (varios ? ' en ' + g.total + ' viajes' : '') + '\n' + para + num
+    : !g.listo ? '📄 <b>Talonario del viaje ' + v.n + ' de ' + g.total + ': ' + plural(neto, 'libra', 'libras') + '</b>\nCuando se lean todos los viajes, se comparan con la app.\n' + para + num
+    : Math.abs(dif) <= 0.5 ? '✅ <b>' + (varios ? 'Los ' + g.total + ' talonarios coinciden' : 'El talonario coincide') + ' con la app</b>\n' + (varios ? 'En total son ' : 'Los dos dicen ') + plural(varios ? g.suma : neto, 'libra', 'libras') + '.\n' + para + num
+    : '⚠️ <b>Hay que revisar: los pesos no son iguales</b>\nLa app dice: ' + plural(env, 'libra', 'libras') + '\n' + dice + plural(g.suma, 'libra', 'libras') +
+      '\n<b>' + (varios ? 'Los talonarios tienen ' : 'El talonario tiene ') + plural(Math.abs(dif), 'libra', 'libras') + (dif < 0 ? ' menos' : ' más') + '</b>\n' + para + num;
   try { enviarTelegram(msg); } catch (e) { bitacora('Sistema', 'Error Telegram', e.message); }
-  return { resumen: 'N° ' + (t.numero_talonario || '¿?') + ' · neto ' + neto + ' lb · ' + (destino === DESTINO_MAQUILA ? 'Maquila' : 'Venta') + ' · ' + estado };
+  return { resumen: resumenLectura(filaT, estado) };
 }
 
 function acumuladoTalonarios() {

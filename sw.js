@@ -1,6 +1,6 @@
 // Service worker: la app abre al instante con la copia del teléfono, haya o no señal.
 // Las versiones nuevas se descargan completas en segundo plano y la app avisa cuando están listas.
-const VERSION = '1.6.5', CACHE = 'corte-cafe-v' + VERSION;
+const VERSION = '1.6.7', CACHE = 'corte-cafe-v' + VERSION;
 const ARCHIVOS = ['./index.html', './manifest.json', './icon-192.png', './icon-512.png', './fondo.jpg'];
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
