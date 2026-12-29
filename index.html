@@ -36,6 +36,7 @@ main{flex:1;padding:16px;display:flex;flex-direction:column;gap:14px}
 .tile .ico{font-size:26px}.tile b{font-size:16px;display:block;margin-top:8px}
 .tile.main{grid-column:1/-1;background:var(--verde);color:#fff;min-height:110px}
 .tile.main b{font-size:21px}
+.tile.ancho{grid-column:1/-1}
 .tile small{color:var(--suave);font-size:13px}.tile.main small{color:#d6eadc}
 .btn{border:0;border-radius:12px;padding:14px 18px;font-weight:600;cursor:pointer;background:var(--cafe);color:#fff;width:100%;font-size:17px}
 .btn.verde{background:var(--verde)}.btn.rojo{background:var(--cereza)}
@@ -112,7 +113,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.6.7';
+const VERSION = '1.6.8';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',costos:'Ver costos en reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -575,7 +576,7 @@ function render(mismoLugar=false) { const [n, a] = S.pila[S.pila.length-1]; S.tu
 /* Una pantalla lenta solo puede pintar si el usuario sigue en ella. */
 const vigente = () => { const t = S.turno; return () => t === S.turno; };
 function refrescarVista() {
-  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','hoy','pendientes','recibos'].includes(v[0])) return;
+  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','administracion','hoy','pendientes','recibos'].includes(v[0])) return;
   const f = document.activeElement;   // no mover la pantalla mientras elige zona o fecha
   if (f && f.matches('#vista input, #vista select')) { S.refrescoPend = true; return; }
   render(true);
@@ -583,6 +584,16 @@ function refrescarVista() {
 document.addEventListener('focusout', () => setTimeout(() => { if (S.refrescoPend) { S.refrescoPend = false; refrescarVista(); } }, 700));
 const puede = p => !!S.session?.user?.permisos?.includes(p);
 
+const porAprobar = () => puede('cortadores') ? (S.cat?.cortadores || []).filter(c => c.estado === 'Pendiente').length : 0;
+function botonesAdmin() {
+  const zonas = (S.cat?.zonas || []).filter(z => z.activa);
+  return [
+      puede('cortadores') && `<button class="tile" onclick="ir('cortadores')"><span class="ico">👥</span><div><b>Cortadores</b><small>${(S.cat?.cortadores||[]).filter(c=>c.activo).length} activos${(S.cat?.cortadores||[]).some(c=>c.estado==='Pendiente') ? ' · ' + S.cat.cortadores.filter(c=>c.estado==='Pendiente').length + ' por aprobar' : ''}</small></div></button>`,
+      puede('zonas') && `<button class="tile" onclick="ir('zonas')"><span class="ico">🗺️</span><div><b>Zonas</b><small>${zonas.length} activas</small></div></button>`,
+      puede('usuarios') && `<button class="tile" onclick="ir('usuarios')"><span class="ico">🔑</span><div><b>Usuarios</b><small>Accesos y claves</small></div></button>`,
+      puede('config') && `<button class="tile" onclick="ir('config')"><span class="ico">⚙️</span><div><b>Configuración</b><small>Tarifa ${usd(S.cat?.tarifa || 0)}/lb</small></div></button>`,
+  ].filter(Boolean);
+}
 function cabecera(titulo, sub='', conAtras=true) {
   return `<header class="top"><div class="top-row">
     ${conAtras ? '<button class="back" onclick="atras()" aria-label="Atrás">‹</button>' : ''}
@@ -711,19 +722,16 @@ const Vistas = {
     if (!vig()) return;
     const tot = totalesLocales(regsHoy);
     const b = S.borr || {}, zSel = zonas.some(z => z.id === b.zona) ? b.zona : zd?.id;
+    const adm = botonesAdmin();
     const tiles = [
       puede('registrar') && `<button class="tile main" onclick="ir('registrar')"><span class="ico">⚖️</span><div><b>Registrar pesada</b><small>${pz ? 'Pesaje: ' + esc(pz.zonaNombre) : 'Primero abre un pesaje'}</small></div></button>`,
-      puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas de hoy</b><small>${lb(tot.libras)} · ${tot.entregas} entregas</small></div></button>`,
-      puede('registrar') && `<button class="tile" onclick="S.fechaCorr='';ir('corregir')"><span class="ico">✏️</span><div><b>Corregir</b><small>Una pesada o la foto de un envío</small></div></button>`,
+      puede('registrar') && `<button class="tile" onclick="ir('hoy')"><span class="ico">📋</span><div><b>Pesadas</b><small>Hoy ${lb(tot.libras)} · ver y corregir</small></div></button>`,
       puede('registrar') && `<button class="tile" onclick="ir('recibos')"><span class="ico">🧾</span><div><b>Recibos del beneficio</b><small>${recs.length ? recs.length + ' por completar' : 'Al día ✓'}</small></div></button>`,
-      (S.pendientes || S.rechazados) && `<button class="tile" onclick="ir('pendientes')"><span class="ico">${S.rechazados ? '⚠️' : '⏳'}</span><div><b>Pendientes</b><small>${S.pendientes} por enviar${S.rechazados ? ` · ${S.rechazados} con problema` : ''}</small></div></button>`,
       puede('reportes') && `<button class="tile" onclick="ir('reportes')"><span class="ico">📊</span><div><b>Reportes</b><small>Gráficos por fecha</small></div></button>`,
-      puede('cortadores') && `<button class="tile" onclick="ir('cortadores')"><span class="ico">👥</span><div><b>Cortadores</b><small>${(S.cat?.cortadores||[]).filter(c=>c.activo).length} activos${(S.cat?.cortadores||[]).some(c=>c.estado==='Pendiente') ? ' · ' + S.cat.cortadores.filter(c=>c.estado==='Pendiente').length + ' por aprobar' : ''}</small></div></button>`,
-      puede('zonas') && `<button class="tile" onclick="ir('zonas')"><span class="ico">🗺️</span><div><b>Zonas</b><small>${zonas.length} activas</small></div></button>`,
-      puede('usuarios') && `<button class="tile" onclick="ir('usuarios')"><span class="ico">🔑</span><div><b>Usuarios</b><small>Accesos y claves</small></div></button>`,
-      puede('config') && `<button class="tile" onclick="ir('config')"><span class="ico">⚙️</span><div><b>Configuración</b><small>Tarifa ${usd(S.cat?.tarifa || 0)}/lb</small></div></button>`,
       (puede('periodos') || puede('pagos')) && `<button class="tile" onclick="ir('planilla')"><span class="ico">🧾</span><div><b>Planilla y pagos</b><small>Cierre y pagos</small></div></button>`,
-    ].filter(Boolean).join('');
+      adm.length > 1 ? `<button class="tile" onclick="ir('administracion')"><span class="ico">⚙️</span><div><b>Administración</b><small>${porAprobar() ? `<span class="tag pend">${porAprobar()} por aprobar</span>` : 'Cortadores, zonas y más'}</small></div></button>` : adm[0],
+    ].filter(Boolean);
+    if (tiles.filter(t => !t.includes('tile main')).length % 2) tiles[tiles.length - 1] = tiles[tiles.length - 1].replace('class="tile"', 'class="tile ancho"');
     V(`${cabecera(cfg.finca_nombre || 'Corte de Café', `Hola, ${u.nombre.split(' ')[0]} · ${fechaLarga(hoyTxt())}`, false)}
     <main>
       ${!S.session.token ? `<div class="aviso rojo">Tu sesión venció. Puedes seguir registrando, pero para enviar los datos debes <b>salir y volver a entrar con señal</b>.</div>` : ''}
@@ -737,9 +745,9 @@ const Vistas = {
         <select class="i" id="zona">${zonas.map(z => `<option value="${z.id}" ${zSel===z.id?'selected':''}>${esc(z.nombre)}${z.municipio ? ' · ' + esc(z.municipio) : ''}</option>`).join('')}</select>
         <label class="f">Fecha del pesaje</label><input class="i" id="fp" type="date" value="${b.fecha || hoyTxt()}" min="${hoyTxt(new Date(Date.now()-14*864e5))}" max="${hoyTxt()}">
         <div style="height:10px"></div><button class="btn verde" id="ap">Abrir pesaje</button></div>`}
-      <div class="grid">${tiles}</div>
+      <div class="grid">${tiles.join('')}</div>
       <div class="card"><div class="row">
-        <div><b>${S.pendientes ? `${S.pendientes} registro(s) por enviar` : 'Todo enviado ✓'}</b><br><small class="muted">Última sincronización: ${S.ultimaSync ? new Date(S.ultimaSync).toLocaleString('es-SV',{dateStyle:'short',timeStyle:'short'}) : 'nunca'}</small></div>
+        <div ${S.pendientes || S.rechazados ? 'onclick="ir(\'pendientes\')" style="cursor:pointer"' : ''}><b>${S.pendientes ? `${S.pendientes} registro(s) por enviar` : S.rechazados ? '' : 'Todo enviado ✓'}${S.rechazados ? `${S.pendientes ? ' · ' : ''}⚠️ ${S.rechazados} con problema` : ''}</b>${S.pendientes || S.rechazados ? ' <u>Ver</u>' : ''}<br><small class="muted">Última sincronización: ${S.ultimaSync ? new Date(S.ultimaSync).toLocaleString('es-SV',{dateStyle:'short',timeStyle:'short'}) : 'nunca'}</small></div>
         <button class="btn verde chico" style="flex:0" id="sy">Sincronizar</button></div></div>
     </main>
     <div class="foot"><button class="btn sec" id="salir">Salir</button></div>`);
@@ -750,6 +758,11 @@ const Vistas = {
     const anp = $('#anp'); if (anp) anp.onclick = anularPesaje;
     $('#sy').onclick = () => sincronizar(true);
     $('#salir').onclick = salir;
+  },
+
+  /* Lo que se usa de vez en cuando */
+  async administracion() {
+    V(`${cabecera('Administración', 'Lo que se cambia de vez en cuando')}<main><div class="grid">${botonesAdmin().join('')}</div></main>`);
   },
 
   /* Registrar pesada */
@@ -837,6 +850,7 @@ const Vistas = {
     <main>
       <div class="kpis"><div class="kpi"><b>${lb(tot.libras).replace(' lb','')}</b><small>libras</small></div>
         <div class="kpi"><b>${tot.entregas}</b><small>entregas</small></div><div class="kpi"><b>${tot.cortadores}</b><small>cortadores</small></div></div>
+      <button class="btn sec" style="margin-bottom:12px" onclick="S.fechaCorr='';ir('corregir')">✏️ Corregir una pesada o la foto de un envío</button>
       ${Object.keys(zonasTot).length > 1 ? `<div class="card"><h2>Total por zona</h2>${Object.entries(zonasTot).map(([z,v]) => `<div class="item"><div class="t"><b>${esc(z)}</b></div><span class="n">${lb(v)}</span></div>`).join('')}</div>` : ''}
       <div class="chips"><button class="chip" id="tabE">Entregas</button><button class="chip" id="tabC">Por cortador</button></div>
       <div class="card" style="padding:4px 14px" id="listaH"></div>
