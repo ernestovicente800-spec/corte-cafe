@@ -11,7 +11,8 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.6.9';
+var VERSION = '1.7.0';
+var ESQUEMA = '1.7.0';   // cambiar solo cuando se agreguen hojas o columnas
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -237,13 +238,13 @@ function marcarCambio() { PropertiesService.getScriptProperties().setProperty('r
 /** Si alguien corrige la hoja a mano, las consultas también se recalculan. */
 function onEdit() { try { borrarCache(); marcarCambio(); } catch (e) {} }
 
-/** Guarda 5 minutos como máximo, por si un cambio manual no avisó. */
-function conMemoria(nombre, fn) {
+/** Se recalcula al cambiar algo; además la tarea de cada 10 minutos la renueva, por si un cambio manual no avisó. */
+function conMemoria(nombre, fn, renovar) {
   var c = CacheService.getScriptCache(), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
   var k = 'q_' + nombre + '_' + hoy + '_' + (PropertiesService.getScriptProperties().getProperty('rev_datos') || '0');
-  var raw = c.get(k); if (raw) return JSON.parse(raw);
-  var r = fn();
-  if (r && r.ok) { try { c.put(k, JSON.stringify(r), 300); } catch (e) {} }
+  var raw = renovar ? null : c.get(k); if (raw) return JSON.parse(raw);
+  var r = conLectura(fn);
+  if (r && r.ok) { try { c.put(k, JSON.stringify(r), 1200); } catch (e) {} }
   return r;
 }
 
@@ -505,10 +506,7 @@ function apiTelegramReporte(user, d) {
 
 /** Pesadas válidas (excluye las anuladas y las anulaciones). */
 function registrosNetos() {
-  var sh = hoja('Registros');
-  if (sh.getLastRow() < 2) return [];
-  var d = sh.getRange(2, 1, sh.getLastRow() - 1, 18).getValues();
-  var anuladas = {};
+  var d = filasDe('Registros', 18), anuladas = {};
   d.forEach(function (f) { if (f[3] === 'ANULACION') anuladas[f[9]] = true; });
   return d.filter(function (f) { return f[3] === 'PESADA' && !anuladas[f[0]]; })
     .map(function (f) {
@@ -836,8 +834,16 @@ function guardarTransportes(tr) {
 function huella(txt) { return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, txt, Utilities.Charset.UTF_8)); }
 
 function catalogo(user) {
-  var cache = CacheService.getScriptCache(), raw = cache.get('catalogo'), c;
-  if (raw) c = JSON.parse(raw);
+  var c = conLectura(catalogoBase);
+  c.user = publicoUsuario(user);
+  return c;
+}
+
+/** Sirve la copia guardada si no hubo cambios, o si tiene menos de 5 minutos. */
+function catalogoBase(renovar) {
+  var cache = CacheService.getScriptCache(), p = PropertiesService.getScriptProperties(), rd = p.getProperty('rev_datos') || '0';
+  var raw = renovar ? null : cache.get('catalogo'), g = raw ? JSON.parse(raw) : null, c;
+  if (g && g.c && (g.rd === rd || Date.now() - g.t < 300000)) c = g.c;
   else {
     c = { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()),
       destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()),
@@ -846,10 +852,20 @@ function catalogo(user) {
       periodos: filasDe('Periodos', 4).map(function (f) { return { id: f[0], inicio: fmt(f[1]), cierre: f[2] ? fmt(f[2]) : '', estado: f[3] }; }) };
     var hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');   // las pesadas de hoy no cuentan como cambio del catálogo
     c.rev = huella(JSON.stringify(c, function (k, v) { return k === hoy ? undefined : v; }));
-    try { cache.put('catalogo', JSON.stringify(c), 300); } catch (e) {}
+    if ((p.getProperty('rev_datos') || '0') === rd) { try { cache.put('catalogo', JSON.stringify({ t: Date.now(), rd: rd, c: c }), 1200); } catch (e) {} }
   }
-  c.user = publicoUsuario(user);
   return c;
+}
+
+/** Deja listas las consultas más usadas, para que ningún teléfono espere a que se lean las hojas. */
+function calentarMemoria() {
+  var hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), h = Number(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH').slice(11));
+  if (h < 5 || h > 20) return;
+  conLectura(function () {
+    catalogoBase(true);
+    conMemoria('est_' + hoy, function () { return apiEstadoPeriodo({ corte: hoy }); }, true);
+    conMemoria('rep_1', function () { return apiDatosReportes(true); }, true);
+  });
 }
 
 // ── Fase 2: cierre de periodo, planilla y pagos ──
@@ -958,68 +974,85 @@ function carpetaHija(nombre) {
   return it.hasNext() ? it.next() : padre.createFolder(nombre);
 }
 
-function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
-  var cfg = leerConfig(), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'], MAX = 18;   // cortadores por hoja
-  var doc = DocumentApp.create('Planilla ' + perId), A = DocumentApp.Attribute;
-  var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(26).setMarginBottom(20).setMarginLeft(30).setMarginRight(30);
-  var n = calc.filas.length, hojas = Math.max(1, Math.ceil(n / MAX)), base = Math.floor(n / hojas), sobra = n % hojas;
-  var alto = Math.min(28, Math.floor(424 / Math.max(1, Math.ceil(n / hojas))) - 1);
-  var letra = calc.dias.length > 10 ? 7 : 8;
-  var num = function (v) { return v ? String(r1(v)) : ''; };
-  var linea = function (txt, tam, negrita, antes, p) {
-    if (p) p.appendText(txt); else p = body.appendParagraph(txt);
-    p.setSpacingBefore(antes || 0).setSpacingAfter(0).setLineSpacing(1);
-    p.editAsText().setFontSize(tam).setBold(!!negrita).setItalic(false).setForegroundColor('#000000');
-    return p;
+/** Dibuja la planilla directamente en PDF (sin crear un documento de Google: tarda menos de un segundo). */
+function planillaBlob(perId, inicio, corte, calc, avance) {
+  var cfg = leerConfig(), tarifa = tarifaDe(leerTarifas(), corte), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'], MAX = 18;   // cortadores por hoja
+  var AN = 792, AL = 612, IZQ = 30, ANCHO = 732;
+  var limpio = function (t) { return String(t).replace(/[–—]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^\x20-\x7e\xa1-\xff]/g, ''); };
+  var A1 = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015,
+    667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333,
+    556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+  var mide = function (t, tam) { t = limpio(t).normalize('NFD').replace(/[\u0300-\u036f]/g, ''); var s = 0; for (var i = 0; i < t.length; i++) s += A1[t.charCodeAt(i) - 32] || 556; return s * tam / 1000; };
+  /** Parte el texto en renglones que caben en el ancho. */
+  var partir = function (t, tam, ancho, max) {
+    var r = [''];
+    limpio(t).split(' ').forEach(function (p) { var k = r.length - 1, j = r[k] ? r[k] + ' ' + p : p; if (!r[k] || mide(j, tam) <= ancho) r[k] = j; else r.push(p); });
+    if (r.length > max) { r[max - 1] = r.slice(max - 1).join(' '); r.length = max; }
+    return r.map(function (x) { if (mide(x, tam) <= ancho) return x; while (x && mide(x + '...', tam) > ancho) x = x.slice(0, -1); return x + '...'; });
   };
-  var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8) + (x < inicio ? '*' : ''); }))
-    .concat(['Libras', 'Monto', 'Firma o huella']), nCol = head.length;
-  var celda = {}; celda[A.PADDING_TOP] = 1; celda[A.PADDING_BOTTOM] = 1; celda[A.PADDING_LEFT] = 3; celda[A.PADDING_RIGHT] = 2;
-  celda[A.VERTICAL_ALIGNMENT] = DocumentApp.VerticalAlignment.CENTER;
-  var chico = {}; chico[A.FONT_SIZE] = 1;
-  var st = {}; st[A.FONT_SIZE] = letra; st[A.BOLD] = false; st[A.ITALIC] = false;
+  var num = function (v) { return v ? String(r1(v)) : ''; };
+  var out, y, f2 = function (v) { return (Math.round(v * 100) / 100).toString(); };
+  var texto = function (t, x, yy, tam, fuente, gris) { t = limpio(t); if (t) out.push('BT ' + (gris || 0) + ' g /' + (fuente || 'F1') + ' ' + tam + ' Tf ' + f2(x) + ' ' + f2(AL - yy) + ' Td (' + t.replace(/([\\()])/g, '\\$1') + ') Tj ET'); };
+
+  var n = calc.filas.length, hojas = Math.max(1, Math.ceil(n / MAX)), base = Math.floor(n / hojas), sobra = n % hojas;
+  var alto = Math.min(29, Math.floor(424 / Math.max(1, Math.ceil(n / hojas))));
+  var letra = calc.dias.length > 10 ? 7 : 8, nd = calc.dias.length, wd = (ANCHO - 22 - 120 - 42 - 50 - 120) / Math.max(1, nd);
+  if (wd > 60) wd = 60;
+  var anchos = [22, 120].concat(calc.dias.map(function () { return wd; })).concat([42, 50]); anchos.push(ANCHO - anchos.reduce(function (a, b) { return a + b; }, 0));
+  var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8) + (x < inicio ? '*' : ''); })).concat(['Libras', 'Monto', 'Firma o huella']);
+  var fila = function (celdas, h, tipo) {
+    if (tipo === 'titulo') out.push('0.25 g ' + IZQ + ' ' + f2(AL - y - h) + ' ' + ANCHO + ' ' + h + ' re f');
+    var x = IZQ;
+    celdas.forEach(function (t, c) {
+      var r = partir(t, tipo ? letra * 1.08 : letra, anchos[c] - 5, 2), y0 = y + h / 2 + letra * 0.36 - (r.length - 1) * letra * 0.56;
+      r.forEach(function (q, i) { texto(q, x + 3, y0 + i * letra * 1.12, letra, tipo ? 'F2' : 'F1', tipo === 'titulo' ? 1 : 0); });
+      x += anchos[c];
+    });
+    y += h;
+  };
+  var altoTit = head.some(function (t, c) { return partir(t, letra * 1.08, anchos[c] - 5, 2).length > 1; }) ? 22 : 16;
+  var tot = ['', 'TOTAL'].concat(calc.dias.map(function (x) { return num(calc.filas.reduce(function (a, c) { return a + (c.dias[x] || 0); }, 0)); })).concat([String(calc.libras), '$' + calc.monto.toFixed(2), '']);
+  var gen = Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm'), paginas = [];
 
   for (var h = 0, i0 = 0; h < hojas; h++) {
-    var grupo = calc.filas.slice(i0, i0 + base + (h < sobra ? 1 : 0)), ultima = h === hojas - 1, p0;
-    if (h) { p0 = body.appendParagraph(''); p0.appendPageBreak(); } else p0 = body.getParagraphs()[0];
-    linea(cfg.finca_nombre, 13, true, 0, p0);
-    if (avance) linea('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm'), 9, true).editAsText().setItalic(true);
-    linea('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' + tarifaDe(leerTarifas(), corte).toFixed(2) +
-      ' · Periodo ' + perId + (hojas > 1 ? ' · Hoja ' + (h + 1) + ' de ' + hojas : ''), 9).setSpacingAfter(3);
-    var data = [head].concat(grupo.map(function (c, i) {
-      return [String(i0 + i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat([String(c.libras), '$' + c.monto.toFixed(2), '']);
-    }));
-    if (ultima) data.push(['', 'TOTAL'].concat(calc.dias.map(function (x) { return num(calc.filas.reduce(function (a, c) { return a + (c.dias[x] || 0); }, 0)); }))
-      .concat([String(calc.libras), '$' + calc.monto.toFixed(2), '']));
-    var t = body.appendTable(data);
-    t.setAttributes(st);
-    t.setColumnWidth(0, 22); t.setColumnWidth(1, 120); t.setColumnWidth(nCol - 1, 120); t.setColumnWidth(nCol - 2, 50); t.setColumnWidth(nCol - 3, 42);
-    for (var r = 0; r < data.length; r++) {
-      var fila = t.getRow(r), titulo = r === 0, total = ultima && r === data.length - 1;
-      fila.setMinimumHeight(titulo || total ? 15 : alto);
-      for (var c = 0; c < nCol; c++) {
-        var ce = fila.getCell(c); ce.setAttributes(celda);
-        ce.getChild(0).asParagraph().setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1);
-        if (titulo) ce.setBackgroundColor('#404040').editAsText().setForegroundColor('#ffffff').setBold(true);
-        else if (total) ce.editAsText().setBold(true);
-      }
-    }
-    linea('Pagado por: ______________________________          Revisado por: ______________________________', 9, false, 24);
+    var grupo = calc.filas.slice(i0, i0 + base + (h < sobra ? 1 : 0)), ultima = h === hojas - 1;
+    out = []; y = 38;
+    texto(cfg.finca_nombre, IZQ, y, 13, 'F2'); y += 12;
+    if (avance) { texto('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + gen, IZQ, y, 9, 'F3'); y += 11; }
+    texto('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' + tarifa.toFixed(2) + ' · Periodo ' + perId +
+      (hojas > 1 ? ' · Hoja ' + (h + 1) + ' de ' + hojas : ''), IZQ, y, 9); y += 5;
+    var y1 = y, rayas = [y];
+    fila(head, altoTit, 'titulo'); rayas.push(y);
+    grupo.forEach(function (c, i) {
+      fila([String(i0 + i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat([String(c.libras), '$' + c.monto.toFixed(2), '']), alto); rayas.push(y);
+    });
+    if (ultima) { fila(tot, 16, 'total'); rayas.push(y); }
+    out.push('0 G 0.6 w'); rayas.forEach(function (r) { out.push(IZQ + ' ' + f2(AL - r) + ' m ' + (IZQ + ANCHO) + ' ' + f2(AL - r) + ' l S'); });
+    var xv = IZQ; [0].concat(anchos).forEach(function (w) { xv += w; out.push(f2(xv) + ' ' + f2(AL - y1) + ' m ' + f2(xv) + ' ' + f2(AL - y) + ' l S'); });
+    y += 33; texto('Pagado por: ______________________________          Revisado por: ______________________________', IZQ, y, 9); y += 15;
     if (ultima) {
-      linea('Libras por zona: ' + Object.keys(calc.porZona).map(function (z) { return z + ' ' + r1(calc.porZona[z]); }).join(' · '), 8, false, 7);
-      if (calc.dias.some(function (x) { return x < inicio; })) linea('* Días anteriores al inicio del periodo: pesadas ingresadas con fecha atrasada que se pagan en esta planilla.', 8, false, 1);
-    } else linea('Continúa en la hoja ' + (h + 2) + '. El total y los comentarios van en la última hoja.', 8, false, 7);
-    i0 += grupo.length;
+      partir('Libras por zona: ' + Object.keys(calc.porZona).map(function (z) { return z + ' ' + r1(calc.porZona[z]); }).join(' · '), 8, ANCHO, 2).forEach(function (r) { texto(r, IZQ, y, 8); y += 10; });
+      if (calc.dias.some(function (x) { return x < inicio; })) texto('* Días anteriores al inicio del periodo: pesadas ingresadas con fecha atrasada que se pagan en esta planilla.', IZQ, y, 8);
+    } else texto('Continúa en la hoja ' + (h + 2) + '. El total y los comentarios van en la última hoja.', IZQ, y, 8);
+    paginas.push(out.join('\n')); i0 += grupo.length;
   }
-  // Google Docs puede dejar renglones vacíos junto a las tablas: que no ocupen espacio
-  body.getParagraphs().forEach(function (p) {
-    if (p.getParent().getType() === DocumentApp.ElementType.BODY_SECTION && !p.getText() && !p.getNumChildren()) p.setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1).setAttributes(chico);
+
+  var objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count ' + hojas + '/Kids[' + paginas.map(function (_, i) { return (6 + i * 2) + ' 0 R'; }).join(' ') + ']>>'];
+  ['Helvetica', 'Helvetica-Bold', 'Helvetica-BoldOblique'].forEach(function (f) { objs.push('<</Type/Font/Subtype/Type1/BaseFont/' + f + '/Encoding/WinAnsiEncoding>>'); });
+  paginas.forEach(function (p, i) {
+    objs.push('<</Type/Page/Parent 2 0 R/MediaBox[0 0 ' + AN + ' ' + AL + ']/Resources<</Font<</F1 3 0 R/F2 4 0 R/F3 5 0 R>>>>/Contents ' + (7 + i * 2) + ' 0 R>>');
+    objs.push('<</Length ' + p.length + '>>stream\n' + p + '\nendstream');
   });
-  doc.saveAndClose();
-  var archivo = DriveApp.getFileById(doc.getId());
-  var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName((avance ? 'Avance_' : 'Planilla_') + inicio + '_al_' + corte + '.pdf'));
-  archivo.setTrashed(true);
-  return pdf;
+  var pdf = '%PDF-1.4\n', pos = [];
+  objs.forEach(function (o, i) { pos.push(pdf.length); pdf += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+  var ref = pdf.length;
+  pdf += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + pos.map(function (p) { return ('000000000' + p).slice(-10) + ' 00000 n \n'; }).join('') +
+    'trailer<</Size ' + (objs.length + 1) + '/Root 1 0 R>>\nstartxref\n' + ref + '\n%%EOF';
+  return Utilities.newBlob('').setDataFromString(pdf, 'ISO-8859-1').setContentType('application/pdf').setName((avance ? 'Avance_' : 'Planilla_') + inicio + '_al_' + corte + '.pdf');
+}
+
+function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
+  return carpetaHija('Planillas PDF').createFile(planillaBlob(perId, inicio, corte, calc, avance));
 }
 
 function d_avance(req) { return !!(req.datos && req.datos.avance); }
@@ -1028,8 +1061,10 @@ function d_avance(req) { return !!(req.datos && req.datos.avance); }
 function apiPdfDatos(d) {
   var blob, nombre;
   if (d.avance) {
-    var r = apiPdfPlanilla(d); if (!r.ok) return r;
-    blob = DriveApp.getFileById(r.url.match(/\/d\/([^\/]+)/)[1]).getBlob();
+    var pa = periodoAbierto(); if (!pa) return { ok: false, error: 'No hay periodo abierto.' };
+    var ini = fmt(pa.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy;
+    blob = conLectura(function () { return planillaBlob(pa.id, ini, corte, calcularPlanilla(ini, corte), true); });   // el avance no se guarda en Drive
   } else {
     var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
     if (!per) return { ok: false, error: 'Periodo no encontrado.' };
@@ -1546,7 +1581,7 @@ function intentarResumenDia(fecha) {
 /** Crea hojas y columnas nuevas al actualizar la versión (sin tocar datos). */
 function asegurarEsquema() {
   var p = PropertiesService.getScriptProperties();
-  if (p.getProperty('esquema') === VERSION) return;
+  if (p.getProperty('esquema') === ESQUEMA) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var dv = ss.getSheetByName('Despachos');
   if (dv && dv.getLastColumn() > 0 && dv.getRange(1, 10).getValue() !== 'Destino') dv.setName('Despachos v1 (prueba)');
@@ -1558,7 +1593,7 @@ function asegurarEsquema() {
     sh.setFrozenRows(1);
   });
   hoja('Cortadores').getRange('H:H').setNumberFormat('@');
-  p.setProperty('esquema', VERSION);
+  p.setProperty('esquema', ESQUEMA);
 }
 
 function r1(n) { return Math.round(Number(n || 0) * 10) / 10; }
@@ -1571,8 +1606,17 @@ function hoja(n) {
 }
 
 function filasDe(n, cols) {
-  var sh = hoja(n);
-  return sh.getLastRow() < 2 ? [] : sh.getRange(2, 1, sh.getLastRow() - 1, cols).getValues();
+  var v = LEIDAS_ && LEIDAS_[n];
+  if (!v) { v = hoja(n).getDataRange().getValues().slice(1); if (LEIDAS_) LEIDAS_[n] = v; }   // una sola lectura por hoja
+  return v.map(function (f) { var r = f.slice(0, cols); while (r.length < cols) r.push(''); return r; });
+}
+
+/** Mientras dura una consulta (que no escribe nada), cada hoja se lee una sola vez. */
+var LEIDAS_ = null;
+function conLectura(fn) {
+  if (LEIDAS_) return fn();
+  LEIDAS_ = {};
+  try { return fn(); } finally { LEIDAS_ = null; }
 }
 
 function leerConfig() {
@@ -1728,6 +1772,7 @@ function procesarLecturas() {
   try { leerPendientes(); } catch (e) { bitacora('Sistema', 'Error lecturas', e.message); }
   enviarResumenesEnCola();
   try { avisarRecibos(); } catch (e) { bitacora('Sistema', 'Error aviso de recibos', e.message); }
+  try { calentarMemoria(); } catch (e) { bitacora('Sistema', 'Error memoria', e.message); }
 }
 
 function enviarResumenesEnCola() {
