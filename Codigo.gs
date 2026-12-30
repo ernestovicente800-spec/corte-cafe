@@ -11,7 +11,7 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.6.7';
+var VERSION = '1.6.9';
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -959,40 +959,62 @@ function carpetaHija(nombre) {
 }
 
 function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
-  var cfg = leerConfig(), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
-  var doc = DocumentApp.create('Planilla ' + perId);
-  var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(30).setMarginBottom(30).setMarginLeft(30).setMarginRight(30);
-  var p0 = body.getParagraphs()[0]; p0.setText(cfg.finca_nombre); p0.setHeading(DocumentApp.ParagraphHeading.HEADING2);
-  if (avance) body.appendParagraph('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm')).editAsText().setBold(true).setItalic(true).setForegroundColor('#000000');
-  var tars = {}; leerTarifas().forEach(function (t) { var x = fmt(t.desde); if (x <= corte) tars[x] = t.tarifa; });
-  body.appendParagraph('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' +
-    tarifaDe(leerTarifas(), corte).toFixed(2) + ' · Periodo ' + perId).editAsText().setBold(false).setItalic(false).setForegroundColor('#000000');
-  var conAj = false, hayAtr = calc.dias.some(function (x) { return x < inicio; });
+  var cfg = leerConfig(), DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'], MAX = 18;   // cortadores por hoja
+  var doc = DocumentApp.create('Planilla ' + perId), A = DocumentApp.Attribute;
+  var body = doc.getBody().setPageWidth(792).setPageHeight(612).setMarginTop(26).setMarginBottom(20).setMarginLeft(30).setMarginRight(30);
+  var n = calc.filas.length, hojas = Math.max(1, Math.ceil(n / MAX)), base = Math.floor(n / hojas), sobra = n % hojas;
+  var alto = Math.min(28, Math.floor(424 / Math.max(1, Math.ceil(n / hojas))) - 1);
+  var letra = calc.dias.length > 10 ? 7 : 8;
+  var num = function (v) { return v ? String(r1(v)) : ''; };
+  var linea = function (txt, tam, negrita, antes, p) {
+    if (p) p.appendText(txt); else p = body.appendParagraph(txt);
+    p.setSpacingBefore(antes || 0).setSpacingAfter(0).setLineSpacing(1);
+    p.editAsText().setFontSize(tam).setBold(!!negrita).setItalic(false).setForegroundColor('#000000');
+    return p;
+  };
   var head = ['N°', 'Nombre'].concat(calc.dias.map(function (x) { return DIA[parseFecha(x).getDay()] + ' ' + x.slice(8) + (x < inicio ? '*' : ''); }))
-    .concat(['Libras', 'Monto', 'Firma o huella']);
-  var num = function (n) { return n ? String(r1(n)) : ''; };
-  var data = [head].concat(calc.filas.map(function (c, i) {
-    return [String(i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat(conAj ? [num(c.ajuste)] : [])
-      .concat([String(c.libras), '$' + c.monto.toFixed(2), '']);
-  }));
-  var tot = ['', 'TOTAL'].concat(calc.dias.map(function (x) { return num(calc.filas.reduce(function (a, c) { return a + (c.dias[x] || 0); }, 0)); }))
-    .concat(conAj ? [num(calc.ajuste)] : []).concat([String(calc.libras), '$' + calc.monto.toFixed(2), '']);
-  data.push(tot);
-  var t = body.appendTable(data);
-  var st = {}; st[DocumentApp.Attribute.FONT_SIZE] = 8; t.setAttributes(st);
-  var nCol = head.length;
-  t.setColumnWidth(0, 22); t.setColumnWidth(1, 120); t.setColumnWidth(nCol - 1, 120); t.setColumnWidth(nCol - 2, 50); t.setColumnWidth(nCol - 3, 42);
-  for (var c = 0; c < nCol; c++) {
-    t.getRow(0).getCell(c).setBackgroundColor('#404040').editAsText().setForegroundColor('#ffffff').setBold(true);
-    t.getRow(data.length - 1).getCell(c).editAsText().setBold(true);
+    .concat(['Libras', 'Monto', 'Firma o huella']), nCol = head.length;
+  var celda = {}; celda[A.PADDING_TOP] = 1; celda[A.PADDING_BOTTOM] = 1; celda[A.PADDING_LEFT] = 3; celda[A.PADDING_RIGHT] = 2;
+  celda[A.VERTICAL_ALIGNMENT] = DocumentApp.VerticalAlignment.CENTER;
+  var chico = {}; chico[A.FONT_SIZE] = 1;
+  var st = {}; st[A.FONT_SIZE] = letra; st[A.BOLD] = false; st[A.ITALIC] = false;
+
+  for (var h = 0, i0 = 0; h < hojas; h++) {
+    var grupo = calc.filas.slice(i0, i0 + base + (h < sobra ? 1 : 0)), ultima = h === hojas - 1, p0;
+    if (h) { p0 = body.appendParagraph(''); p0.appendPageBreak(); } else p0 = body.getParagraphs()[0];
+    linea(cfg.finca_nombre, 13, true, 0, p0);
+    if (avance) linea('AVANCE DEL PERIODO ABIERTO (sin cerrar) · No válido para pago · Generado ' + Utilities.formatDate(new Date(), TZ, 'dd-MM-yyyy HH:mm'), 9, true).editAsText().setItalic(true);
+    linea('Planilla de corte de café · ' + fechaTexto(inicio) + ' al ' + fechaTexto(corte) + ' · Tarifa por libra: $' + tarifaDe(leerTarifas(), corte).toFixed(2) +
+      ' · Periodo ' + perId + (hojas > 1 ? ' · Hoja ' + (h + 1) + ' de ' + hojas : ''), 9).setSpacingAfter(3);
+    var data = [head].concat(grupo.map(function (c, i) {
+      return [String(i0 + i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat([String(c.libras), '$' + c.monto.toFixed(2), '']);
+    }));
+    if (ultima) data.push(['', 'TOTAL'].concat(calc.dias.map(function (x) { return num(calc.filas.reduce(function (a, c) { return a + (c.dias[x] || 0); }, 0)); }))
+      .concat([String(calc.libras), '$' + calc.monto.toFixed(2), '']));
+    var t = body.appendTable(data);
+    t.setAttributes(st);
+    t.setColumnWidth(0, 22); t.setColumnWidth(1, 120); t.setColumnWidth(nCol - 1, 120); t.setColumnWidth(nCol - 2, 50); t.setColumnWidth(nCol - 3, 42);
+    for (var r = 0; r < data.length; r++) {
+      var fila = t.getRow(r), titulo = r === 0, total = ultima && r === data.length - 1;
+      fila.setMinimumHeight(titulo || total ? 15 : alto);
+      for (var c = 0; c < nCol; c++) {
+        var ce = fila.getCell(c); ce.setAttributes(celda);
+        ce.getChild(0).asParagraph().setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1);
+        if (titulo) ce.setBackgroundColor('#404040').editAsText().setForegroundColor('#ffffff').setBold(true);
+        else if (total) ce.editAsText().setBold(true);
+      }
+    }
+    linea('Pagado por: ______________________________          Revisado por: ______________________________', 9, false, 24);
+    if (ultima) {
+      linea('Libras por zona: ' + Object.keys(calc.porZona).map(function (z) { return z + ' ' + r1(calc.porZona[z]); }).join(' · '), 8, false, 7);
+      if (calc.dias.some(function (x) { return x < inicio; })) linea('* Días anteriores al inicio del periodo: pesadas ingresadas con fecha atrasada que se pagan en esta planilla.', 8, false, 1);
+    } else linea('Continúa en la hoja ' + (h + 2) + '. El total y los comentarios van en la última hoja.', 8, false, 7);
+    i0 += grupo.length;
   }
-  for (var r = 1; r < data.length - 1; r++) t.getRow(r).setMinimumHeight(26);
-  if (hayAtr) body.appendParagraph('* Días anteriores al inicio del periodo: pesadas ingresadas con fecha atrasada que se pagan en esta planilla.').editAsText().setFontSize(8);
-  body.appendParagraph('\n\nPagado por: ______________________________          Revisado por: ______________________________');
-  body.appendPageBreak();
-  body.appendParagraph('Resumen por zona').setHeading(DocumentApp.ParagraphHeading.HEADING3);
-  body.appendTable([['Zona', 'Libras']].concat(Object.keys(calc.porZona).map(function (z) { return [z, String(r1(calc.porZona[z]))]; })))
-    .setAttributes(st);
+  // Google Docs puede dejar renglones vacíos junto a las tablas: que no ocupen espacio
+  body.getParagraphs().forEach(function (p) {
+    if (p.getParent().getType() === DocumentApp.ElementType.BODY_SECTION && !p.getText() && !p.getNumChildren()) p.setSpacingBefore(0).setSpacingAfter(0).setLineSpacing(1).setAttributes(chico);
+  });
   doc.saveAndClose();
   var archivo = DriveApp.getFileById(doc.getId());
   var pdf = carpetaHija('Planillas PDF').createFile(archivo.getAs('application/pdf').setName((avance ? 'Avance_' : 'Planilla_') + inicio + '_al_' + corte + '.pdf'));
