@@ -113,7 +113,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',costos:'Ver costos en reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -545,7 +545,7 @@ function limpiarParaEnvio(r) {
 async function guardarCatalogos(res) {
   if (!res || (!res.zonas && !res.sinCambios)) return;
   if (res.zonas) {
-  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}, recibosPend:res.recibosPend||[], leeRecibos:!!res.leeRecibos, rev:res.rev||''};
+  S.cat = {zonas:res.zonas, cortadores:res.cortadores, config:res.config, tarifa:res.tarifa, destinos:res.destinos||[], transportes:res.transportes||[], reportes:res.reportes||[], pesajesRep:res.pesajesRep||[], periodos:res.periodos||S.cat?.periodos||[], diasPesados:res.diasPesados||{}, recibosPend:res.recibosPend||[], leeRecibos:!!res.leeRecibos, repetidos:res.repetidos||[], pesajesDia:res.pesajesDia||[], rev:res.rev||''};
   const pzl = await DB.get('pesaje');
   if (pzl && (res.pesajesAdmin || []).includes(pzl.id)) { await DB.set('pesaje', null); toast('El administrador cerró el pesaje de ' + pzl.zonaNombre + ' (' + fechaLarga(pzl.fecha) + ').'); if (S.pila.at(-1)?.[0] === 'inicio') render(); }
   (await DB.allRegs()).filter(r => r.tipo === 'CORTADOR' && r.estado !== 'enviado').forEach(r => {
@@ -576,7 +576,7 @@ function render(mismoLugar=false) { const [n, a] = S.pila[S.pila.length-1]; S.tu
 /* Una pantalla lenta solo puede pintar si el usuario sigue en ella. */
 const vigente = () => { const t = S.turno; return () => t === S.turno; };
 function refrescarVista() {
-  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','administracion','hoy','pendientes','recibos'].includes(v[0])) return;
+  const v = S.pila[S.pila.length-1]; if (!v || !['inicio','administracion','hoy','pendientes','recibos','repetidos'].includes(v[0])) return;
   const f = document.activeElement;   // no mover la pantalla mientras elige zona o fecha
   if (f && f.matches('#vista input, #vista select')) { S.refrescoPend = true; return; }
   render(true);
@@ -735,6 +735,7 @@ const Vistas = {
     V(`${cabecera(cfg.finca_nombre || 'Corte de Café', `Hola, ${u.nombre.split(' ')[0]} · ${fechaLarga(hoyTxt())}`, false)}
     <main>
       ${!S.session.token ? `<div class="aviso rojo">Tu sesión venció. Puedes seguir registrando, pero para enviar los datos debes <b>salir y volver a entrar con señal</b>.</div>` : ''}
+      ${repetidos().length ? `<div class="aviso rojo"><b>⚠ Pesaje repetido</b><br>${esc(repetidos()[0].zona)}: ${esc(repetidos()[0].a.pesador)} y ${esc(repetidos()[0].b.pesador)} pesaron el mismo día.<div style="height:8px"></div><button class="btn rojo" onclick="ir('repetidos')">Revisar</button></div>` : ''}
       ${rp ? `<div class="aviso rojo"><b>Falta guardar el reporte</b> del pesaje en ${esc(rp.zonaNombre)}.<div style="height:8px"></div><button class="btn verde" onclick="ir('reportePesaje')">Completar reporte</button></div>` : ''}
       ${!puede('registrar') ? '' : pz ? `<div class="card" style="border-left:5px solid var(--verde)"><h2>Pesaje abierto</h2>
         <div class="row"><div><b>${esc(pz.zonaNombre)}</b><br><small class="muted">${fechaLarga(pz.fecha)} · desde ${pz.hora}</small></div>
@@ -1154,6 +1155,64 @@ function regBase(tipo, extra) {
     usuarioId:S.session.user.id, usuarioLogin:S.session.user.usuario, usuarioNombre:S.session.user.nombre,
     dispositivo:S.device.nombre + ' · ' + S.device.id.slice(0,8), creado:ahora.toISOString(), estado:'pendiente', ...extra};
 }
+/* ---------------- Pesajes repetidos ---------------- */
+/* Antes de abrir: ¿otro teléfono ya pesa esta zona este día? Devuelve null si no se debe abrir. */
+async function revisarRepetido(z, fecha) {
+  let l = null;
+  if (S.session?.token && !S.demo && navigator.onLine !== false) try {
+    const r = await Promise.race([apiSesion({action:'pesajesDe', datos:{fecha, zonaId:z.id}}), new Promise((_, no) => setTimeout(() => no(new Error('lento')), 6000))]);
+    if (r.ok) l = r.pesajes;
+  } catch(e) {}
+  const vivo = !!l; if (!l) l = (S.cat?.pesajesDia || []).filter(p => p.fecha === fecha && p.zonaId === z.id);
+  const otros = l.filter(p => p.disp !== S.device.id.slice(0,8));
+  if (!otros.length) { if (!vivo && !S.demo) toast('Sin señal: no se pudo revisar si alguien más ya pesa aquí. Se revisará al enviar.'); return {}; }
+  const admin = puede('periodos');
+  return new Promise(fin => {
+    const m = modal(`<h3>⚠ Ya hay un pesaje aquí</h3><p style="margin:0 0 8px">${esc(z.nombre)} · ${fechaLarga(fecha)}</p>
+      ${otros.map(p => `<div class="aviso rojo"><b>${esc(p.pesador)}</b> (${esc(p.telefono)})${p.hora ? ' desde las ' + esc(p.hora) : ''}<br>${p.estado === 'Abierto' ? 'Está pesando ahora' : 'Ya cerró su pesaje'} · ${p.n} pesada${p.n === 1 ? '' : 's'} · ${lb(p.lb)}</div>`).join('')}
+      <p class="muted">Si son las mismas personas, no lo abras: se pagarían dos veces.</p>
+      ${admin ? `<label class="f">¿Es otro grupo de personas? Escribe por qué</label><input class="i" id="mo" placeholder="Ej.: segunda cuadrilla">
+        <label class="f">Tu clave para confirmar</label><input class="i" id="pin" type="password" inputmode="numeric">` : '<p class="muted">Si es otro grupo, pídele a un administrador que lo abra.</p>'}
+      <div class="row" style="margin-top:16px"><button class="btn verde" id="x">${admin ? 'No abrir' : 'Entendido'}</button>${admin ? '<button class="btn sec" id="o">Abrir otro</button>' : ''}</div>`);
+    const s = v => { m.remove(); fin(v); };
+    m.querySelector('#x').onclick = () => s(null);
+    if (admin) m.querySelector('#o').onclick = async () => {
+      const motivo = m.querySelector('#mo').value.trim(); if (motivo.length < 3) return toast('Escribe por qué es otro grupo', 'err');
+      if (await claveCorrecta(m)) s({adicional:motivo});
+    };
+  });
+}
+const repetidos = () => S.cat?.repetidos || [];
+Vistas.repetidos = async () => {
+  const l = repetidos(); if (!l.length) return atras();
+  const corto = (x, p) => x.a.pesador === x.b.pesador ? p.telefono : p.pesador.split(' ')[0];
+  const admin = puede('periodos'), quien = p => `${esc(p.pesador)}<br><small class="muted">${esc(p.telefono)}${p.hora ? ' · ' + esc(p.hora) : ''}</small>`;
+  V(`${cabecera('Pesajes repetidos', l.length + ' por revisar')}<main>
+    <p class="muted" style="margin:0">Dos teléfonos pesaron la misma zona el mismo día. Mientras no se resuelva, no se puede cerrar la planilla.</p>
+    ${l.map((x, i) => `<div class="card"><h2>${esc(x.zona)} · ${fechaLarga(x.fecha)}</h2>
+      ${x.comunes ? `<div class="aviso ${x.iguales >= x.comunes * 0.7 ? 'rojo' : 'amb'}">${x.iguales} de ${x.comunes} cortadores que están en los dos tienen el mismo peso.${x.iguales >= x.comunes * 0.7 ? ' <b>Parece el mismo pesaje.</b>' : ''}</div>` : ''}
+      <table class="tabla" style="width:100%;border-collapse:collapse;font-size:14.5px"><thead><tr><th style="text-align:left;padding:6px 4px">Cortador</th><th style="text-align:right;padding:6px 4px">${quien(x.a)}</th><th style="text-align:right;padding:6px 4px">${quien(x.b)}</th></tr></thead><tbody>
+      ${x.filas.map(f => `<tr style="border-top:1px solid var(--linea,#e5ddcb);${f[1] !== f[2] ? 'background:var(--cereza-claro)' : ''}"><td style="padding:6px 4px">${esc(f[0])}</td><td style="text-align:right;padding:6px 4px">${f[1] ?? '—'}</td><td style="text-align:right;padding:6px 4px">${f[2] ?? '—'}</td></tr>`).join('')}
+      <tr style="border-top:2px solid #0003;font-weight:700"><td style="padding:6px 4px">Total</td><td style="text-align:right;padding:6px 4px">${num(x.a.lb)}</td><td style="text-align:right;padding:6px 4px">${num(x.b.lb)}</td></tr></tbody></table>
+      ${admin ? `<p class="muted">¿Cuál no debe contar?</p><div class="row"><button class="btn rojo chico" data-i="${i}" data-q="a">Anular el de ${esc(corto(x, x.a))}</button><button class="btn rojo chico" data-i="${i}" data-q="b">Anular el de ${esc(corto(x, x.b))}</button></div>
+        <button class="btn sec" style="margin-top:10px" data-i="${i}" data-q="d">No es repetido: son otras personas</button>` : '<div class="aviso amb" style="margin-top:10px">Un administrador debe revisarlo.</div>'}</div>`).join('')}</main>`);
+  document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+    const x = l[b.dataset.i], q = b.dataset.q, p = q === 'd' ? x.b : x[q], anula = q !== 'd';
+    const m = modal(`<h3>${anula ? 'Anular el pesaje de ' + esc(p.pesador) : 'Son pesajes distintos'}</h3><p class="muted">${anula ? `Sus ${p.n} pesadas (${lb(p.lb)}) no contarán en reportes ni planilla. El otro pesaje se queda igual.` : 'Los dos pesajes contarán en la planilla.'}</p>
+      <label class="f">Motivo (obligatorio)</label><input class="i" id="mo" value="${anula ? 'Pesaje repetido' : ''}" placeholder="Ej.: segunda cuadrilla">
+      <label class="f">Tu clave para confirmar</label><input class="i" id="pin" type="password" inputmode="numeric">
+      <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn ${anula ? 'rojo' : 'verde'}" id="o">Confirmar</button></div>`);
+    m.querySelector('#x').onclick = () => m.remove();
+    m.querySelector('#o').onclick = async () => {
+      const motivo = m.querySelector('#mo').value.trim(), o = m.querySelector('#o'); if (motivo.length < 3) return toast('Escribe el motivo', 'err');
+      if (!await claveCorrecta(m)) return; o.disabled = true;
+      try { const r = await apiSesion(anula ? {action:'pesajeAdmin', datos:{id:p.id, accion:'anular', motivo}} : {action:'pesajeDistinto', datos:{id:p.id, motivo}}); if (!r.ok) throw new Error(r.error);
+        S.cat.repetidos = l.filter(y => y !== x); await DB.set('catalogos', S.cat); m.remove(); toast(anula ? 'Pesaje anulado' : 'Anotado', 'ok'); S.sinCopia = true;
+        if (repetidos().length) render(); else atras(); sincronizar();
+      } catch(e) { o.disabled = false; toast(e.message || 'Necesitas señal para resolverlo', 'err'); }
+    };
+  });
+};
 async function abrirPesaje(zonaId, fecha=hoyTxt()) {
   const z = (S.cat?.zonas || []).find(x => x.id === zonaId); if (!z) return toast('Elige una zona', 'err');
   const hoy = hoyTxt(), dias = Math.round((new Date(hoy+'T12:00') - new Date(fecha+'T12:00')) / 864e5);
@@ -1176,8 +1235,12 @@ async function abrirPesaje(zonaId, fecha=hoyTxt()) {
       nota += ' · se paga en ' + (abierto ? abierto.id : 'la siguiente planilla');
     }
   }
+  if (S.revisando) return; S.revisando = true; let extra;
+  const ap = $('#ap'); if (ap) { ap.disabled = true; ap.textContent = 'Revisando…'; }
+  try { extra = await revisarRepetido(z, fecha); } finally { S.revisando = false; if (ap) { ap.disabled = false; ap.textContent = 'Abrir pesaje'; } }
+  if (!extra) return;
   S.borr = null;
-  const r = regBase('PESAJE_ABRE', {zonaId:z.id, zonaNombre:z.nombre, fecha, motivo:nota});
+  const r = regBase('PESAJE_ABRE', {zonaId:z.id, zonaNombre:z.nombre, fecha, motivo:nota, ...extra});
   r.pesajeId = r.id;
   await DB.set('pesaje', {id:r.id, fecha, zonaId:z.id, zonaNombre:z.nombre, hora:r.hora, atrasado:fecha !== hoy});
   await DB.set('zonaDia', {fecha:r.fecha, zonaId:z.id});
@@ -1752,14 +1815,14 @@ Vistas.planilla = async () => {
   const corte = S._corte || hoyTxt();
   await cargar(S._corte ? '' : 'planilla', {action:'estadoPeriodo', datos:{corte}}, (r, viva) => {
   const escrito = $('#corte') && $('#corte').value !== $('#corte').defaultValue ? $('#corte').value : '';
-  const f = r.faltantes, hay = f.abiertos.length + f.sinReporte.length + f.pendientes.length;
+  const f = r.faltantes, rep = f.repetidos || [], hay = f.abiertos.length + f.sinReporte.length + f.pendientes.length + rep.length;
   const lista = (t, a) => a.length ? `<b>${t}</b>${a.map(x => `<div style="margin:4px 0 0 8px">• ${esc(x)}</div>`).join('')}` : '';
   V(`${cabecera('Planilla y pagos')}
   <main>
     <div class="card"><h2>Periodo abierto</h2><p style="margin:0">Desde <b>${fechaLarga(r.periodo.inicio)}</b></p>
       <label class="f">Fecha de corte</label>
       <div class="row"><input class="i" id="corte" type="date" value="${r.corte}" min="${r.periodo.inicio}" max="${hoyTxt()}"><button class="btn sec chico" style="flex:0" id="rev">Revisar</button></div></div>
-    ${hay ? `<div class="aviso rojo"><b>No se puede cerrar todavía. Falta:</b><div style="height:6px"></div>${lista('Pesajes abiertos:', f.abiertos)}${lista('Pesajes cerrados sin reporte recibido:', f.sinReporte)}${lista('Cortadores pendientes de aprobación:', f.pendientes)}</div>`
+    ${hay ? `<div class="aviso rojo"><b>No se puede cerrar todavía. Falta:</b><div style="height:6px"></div>${lista('Pesajes abiertos:', f.abiertos)}${lista('Pesajes cerrados sin reporte recibido:', f.sinReporte)}${lista('Cortadores pendientes de aprobación:', f.pendientes)}${lista('Pesajes repetidos (revísalos en Inicio):', rep)}</div>`
       : '<div class="aviso verde">✓ No se detectan datos faltantes.</div>'}
     ${puede('periodos') && f.abiertosDet?.length ? `<div class="card"><h2>Pesajes abiertos</h2><p class="muted" style="margin-top:0">Si quedaron abiertos en otro teléfono, puedes cerrarlos o anularlos aquí.</p>
       ${f.abiertosDet.map(x => `<div class="item"><div class="t"><small>${esc(x.texto)}</small></div></div><div class="row" style="margin:6px 0 10px"><button class="btn sec chico" data-pc="${x.id}" ${viva ? '' : 'disabled'}>Cerrar sin reporte</button><button class="btn rojo chico" data-pa="${x.id}" ${viva ? '' : 'disabled'}>Anular</button></div>`).join('')}</div>` : ''}

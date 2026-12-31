@@ -11,8 +11,8 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.8.0';
-var ESQUEMA = '1.8.0';   // cambiar solo cuando se agreguen hojas o columnas
+var VERSION = '1.9.0';
+var ESQUEMA = '1.9.0';   // cambiar solo cuando se agreguen hojas o columnas
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -38,7 +38,7 @@ var HOJAS = {
   Cortadores: ['ID', 'Nombre', 'Teléfono', 'Zona habitual', 'Activo', 'Notas', 'Creado', 'DUI', 'Estado', 'Creado por'],
   Despachos:  ['ID despacho', 'Fecha', 'Peso real (lb)', 'Tara', 'Tara (lb)', 'Peso enviado (lb)', 'Transporte N°', 'Placa',
                'Licencia', 'Destino', 'Libras transporte', 'Tipo', 'Estado', 'Registrado por', 'Fecha de registro', 'Observación', 'Firma'],
-  Pesajes:    ['ID', 'Fecha', 'Zona ID', 'Zona', 'Pesador', 'Dispositivo', 'Abierto', 'Cerrado', 'Estado'],
+  Pesajes:    ['ID', 'Fecha', 'Zona ID', 'Zona', 'Pesador', 'Dispositivo', 'Abierto', 'Cerrado', 'Estado', 'Es adicional'],
   Destinos:   ['ID', 'Nombre', 'Tipo', 'Contacto', 'Activo'],
   Transportes:['Placa', 'Licencia', 'Último uso'],
   Reportes:   ['ID', 'Fecha', 'Pesaje', 'Zona', 'Pesador', 'Dispositivo', 'Peso real (lb)', 'Entregas', 'Cortadores', 'Tara', 'Tara (lb)',
@@ -217,6 +217,8 @@ function doPost(e) {
       case 'aprobarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiAprobarCortador(user, req.datos || {}); }));
       case 'estadoPeriodo':    return json(conAlguno(user, ['periodos', 'pagos'], function () { return conMemoria('est_' + String((req.datos || {}).corte || '').slice(0, 10), function () { return apiEstadoPeriodo(req.datos || {}); }); }));
       case 'cerrarPeriodo':    return json(conPermiso(user, 'periodos', function () { return apiCerrarPeriodo(user, req.datos || {}); }));
+      case 'pesajesDe':        return json(conPermiso(user, 'registrar', function () { return conLectura(function () { return apiPesajesDe(req.datos || {}); }); }));
+      case 'pesajeDistinto':   return json(conPermiso(user, 'periodos', function () { return apiPesajeDistinto(user, req.datos || {}); }));
       case 'pesajeAdmin':      return json(conPermiso(user, 'periodos', function () { return apiPesajeAdmin(user, req.datos || {}); }));
       case 'telegramPlanilla': return json(conPermiso(user, 'periodos', function () { return apiTelegramPlanilla(req.datos || {}); }));
       case 'pdfDatos':         return json(conAlguno(user, d_avance(req) ? ['periodos'] : ['periodos', 'pagos'], function () { return apiPdfDatos(req.datos || {}); }));
@@ -356,7 +358,7 @@ function apiSync(user, req) {
           if (!cortadores[r.cortadorId]) { var nc = crearCortadorDesdeApp(user, r); cortadores[nc.id] = nc; }
           resultado.aceptados.push(r.id); return;
         }
-        if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); resultado.aceptados.push(r.id); return; }
+        if (r.tipo === 'PESAJE_ABRE' || r.tipo === 'PESAJE_CIERRA') { registrarPesaje(user, r); borrarCache(); resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'REPORTE') { guardarReportePesaje(user, r); resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'RECIBO') { var er = guardarRecibo(user, r); if (er) resultado.rechazados.push({ id: r.id, motivo: er }); else resultado.aceptados.push(r.id); return; }
         if (r.tipo === 'AUTORIZA_RECIBO') { var ea = autorizarRecibo(user, r, esAdmin); if (ea) resultado.rechazados.push({ id: r.id, motivo: ea }); else resultado.aceptados.push(r.id); return; }
@@ -762,7 +764,7 @@ function registrarPesaje(user, r) {
   var ids = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (f) { return f[0]; }) : [];
   var k = ids.indexOf(r.pesajeId);
   if (r.tipo === 'PESAJE_ABRE') {
-    if (k < 0) sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), r.hora, '', 'Abierto']);
+    if (k < 0) sh.appendRow([r.pesajeId, parseFecha(r.fecha), r.zonaId, r.zonaNombre, user.nombre, String(r.dispositivo || ''), r.hora, '', 'Abierto', r.adicional ? 'Sí · ' + user.nombre + ' · ' + r.adicional : '']);
   } else if (k >= 0) {
     sh.getRange(k + 2, 8, 1, 2).setValues([[r.hora, r.anulado ? 'Anulado' : 'Cerrado']]);
   } else {
@@ -855,6 +857,7 @@ function catalogoBase(renovar) {
     c = { zonas: leerZonas(), cortadores: leerCortadores(), config: leerConfig(), tarifa: tarifaPara(new Date()),
       destinos: leerDestinos(), transportes: leerTransportes(), reportes: Object.keys(fechasConReporte()), pesajesRep: Object.keys(pesajesConReporte()),
       pesajesAdmin: filasDe('Pesajes', 9).filter(function (f) { return f[8] === 'Anulado' || f[8] === 'Cerrado sin reporte'; }).map(function (f) { return f[0]; }).slice(-300),
+      repetidos: pesajesRepetidos(), pesajesDia: pesajesVivos().filter(function (p) { return p.fecha >= Utilities.formatDate(new Date(Date.now() - 15 * 864e5), TZ, 'yyyy-MM-dd'); }).map(datosPesaje),
       diasPesados: diasPesados(), recibosPend: recibosPendientes(), leeRecibos: !!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY'),
       periodos: filasDe('Periodos', 4).map(function (f) { return { id: f[0], inicio: fmt(f[1]), cierre: f[2] ? fmt(f[2]) : '', estado: f[3] }; }) };
     var hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');   // las pesadas de hoy no cuentan como cambio del catálogo
@@ -910,7 +913,8 @@ function faltantesPeriodo(inicio, corte, calc) {
     .map(function (f) { return f[4] + ' · ' + f[3] + ' · ' + fechaTexto(fmt(f[1])); }) : [];
   var enPlanilla = {}; calc.filas.forEach(function (c) { enPlanilla[c.id] = 1; });
   var pendientes = leerCortadores().filter(function (c) { return c.estado === 'Pendiente' && enPlanilla[c.id]; }).map(function (c) { return c.id + ' ' + c.nombre; });
-  return { abiertos: abiertos, abiertosDet: abiertosDet, sinReporte: sinReporte, pendientes: pendientes };
+  var repetidos = pesajesRepetidos().filter(function (x) { return x.fecha <= corte; }).map(textoRepetido);
+  return { abiertos: abiertos, abiertosDet: abiertosDet, sinReporte: sinReporte, pendientes: pendientes, repetidos: repetidos };
 }
 
 function periodosCerrados() {
@@ -927,6 +931,7 @@ function apiEstadoPeriodo(d) {
   if (!per) return { ok: false, error: 'No hay periodo abierto.' };
   var inicio = fmt(per.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
   var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) ? d.corte : hoy;
+  if (corte < inicio && hoy < inicio) corte = inicio;   // se cerró hoy y el periodo nuevo empieza mañana: se muestra vacío, con las planillas cerradas
   if (corte < inicio) return { ok: false, error: 'La fecha de corte es anterior al inicio del periodo (' + fechaTexto(inicio) + ').' };
   var calc = calcularPlanilla(inicio, corte);
   return { ok: true, periodo: { id: per.id, inicio: inicio }, corte: corte, faltantes: faltantesPeriodo(inicio, corte, calc),
@@ -939,7 +944,9 @@ function apiCerrarPeriodo(user, d) {
   try {
     var est = apiEstadoPeriodo(d);
     if (!est.ok) return est;
+    if (Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd') < est.periodo.inicio) return { ok: false, error: 'El periodo ' + est.periodo.id + ' todavía no empieza: inicia el ' + fechaTexto(est.periodo.inicio) + '.' };
     var fa = est.faltantes;
+    if (fa.repetidos.length) return { ok: false, error: 'Hay pesajes que parecen repetidos. Resuélvelos antes de cerrar: ' + fa.repetidos.join('; ') };
     if (fa.abiertos.length || fa.sinReporte.length || fa.pendientes.length) return { ok: false, error: 'Todavía faltan datos. Revisa la lista antes de cerrar.' };
     var per = est.periodo, corte = est.corte, calc = calcularPlanilla(per.inicio, corte);
     if (calc.filas.length) {
@@ -997,7 +1004,8 @@ function planillaBlob(perId, inicio, corte, calc, avance) {
     if (r.length > max) { r[max - 1] = r.slice(max - 1).join(' '); r.length = max; }
     return r.map(function (x) { if (mide(x, tam) <= ancho) return x; while (x && mide(x + '...', tam) > ancho) x = x.slice(0, -1); return x + '...'; });
   };
-  var num = function (v) { return v ? String(r1(v)) : ''; };
+  var num = function (v) { return v ? String(r1(v)) : ''; }, hoyP = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var dia = function (v, x) { return num(v) || (!avance || x < hoyP ? '-' : ''); };   // no se presentó ese día
   var out, y, f2 = function (v) { return (Math.round(v * 100) / 100).toString(); };
   var texto = function (t, x, yy, tam, fuente, gris) { t = limpio(t); if (t) out.push('BT ' + (gris || 0) + ' g /' + (fuente || 'F1') + ' ' + tam + ' Tf ' + f2(x) + ' ' + f2(AL - yy) + ' Td (' + t.replace(/([\\()])/g, '\\$1') + ') Tj ET'); };
 
@@ -1031,7 +1039,7 @@ function planillaBlob(perId, inicio, corte, calc, avance) {
     var y1 = y, rayas = [y];
     fila(head, altoTit, 'titulo'); rayas.push(y);
     grupo.forEach(function (c, i) {
-      fila([String(i0 + i + 1), c.nombre].concat(calc.dias.map(function (x) { return num(c.dias[x]); })).concat([String(c.libras), '$' + c.monto.toFixed(2), '']), alto); rayas.push(y);
+      fila([String(i0 + i + 1), c.nombre].concat(calc.dias.map(function (x) { return dia(c.dias[x], x); })).concat([String(c.libras), '$' + c.monto.toFixed(2), '']), alto); rayas.push(y);
     });
     if (ultima) { fila(tot, 16, 'total'); rayas.push(y); }
     out.push('0 G 0.6 w'); rayas.forEach(function (r) { out.push(IZQ + ' ' + f2(AL - r) + ' m ' + (IZQ + ANCHO) + ' ' + f2(AL - r) + ' l S'); });
@@ -1065,19 +1073,29 @@ function generarPlanillaPDF(perId, inicio, corte, calc, avance) {
 function d_avance(req) { return !!(req.datos && req.datos.avance); }
 
 /** Devuelve el PDF en base64 para descargarlo desde la app (sin pedir cuenta de Google). */
+function pdfCerrada(per) {
+  try {
+    var i = fmt(per[1]), c = fmt(per[2]);
+    var calc = conLectura(function () { return calcularPlanilla(i, c, per[0]); });
+    if (calc.filas.length && calc.libras === Number(per[5]) && calc.monto === Number(per[6])) return planillaBlob(per[0], i, c, calc);
+  } catch (e) { bitacora('Sistema', 'Error PDF', e.message); }
+  return null;   // si algo no coincide, se entrega el archivo guardado al cerrar
+}
+
 function apiPdfDatos(d) {
   var blob, nombre;
   if (d.avance) {
     var pa = periodoAbierto(); if (!pa) return { ok: false, error: 'No hay periodo abierto.' };
     var ini = fmt(pa.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy;
+    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy < ini ? ini : hoy;
     blob = conLectura(function () { return planillaBlob(pa.id, ini, corte, calcularPlanilla(ini, corte), true); });   // el avance no se guarda en Drive
   } else {
     var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
     if (!per) return { ok: false, error: 'Periodo no encontrado.' };
+    if (per[3] === 'Cerrado') blob = pdfCerrada(per);
     var url = per[7];
-    if (!url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
-    blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
+    if (!blob && !url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
+    if (!blob) blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
   }
   nombre = blob.getName() || 'Planilla.pdf';
   return { ok: true, nombre: nombre, datos: Utilities.base64Encode(blob.getBytes()) };
@@ -1087,7 +1105,7 @@ function apiPdfPlanilla(d) {
   if (d.avance) {
     var per = periodoAbierto(); if (!per) return { ok: false, error: 'No hay periodo abierto.' };
     var ini = fmt(per.inicio), hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy;
+    var corte = /^\d{4}-\d{2}-\d{2}$/.test(String(d.corte || '')) && d.corte >= ini ? d.corte : hoy < ini ? ini : hoy;
     return { ok: true, url: generarPlanillaPDF(per.id, ini, corte, calcularPlanilla(ini, corte), true).getUrl() };
   }
   var ps = hoja('Periodos'), filas = ps.getRange(2, 1, ps.getLastRow() - 1, 8).getValues();
@@ -1305,9 +1323,9 @@ function enviarTelegramPdf(blob, caption) {
 function apiTelegramPlanilla(d) {
   var per = filasDe('Periodos', 8).filter(function (f) { return f[0] === d.periodoId; })[0];
   if (!per || per[3] !== 'Cerrado') return { ok: false, error: 'La planilla no está cerrada.' };
-  var url = per[7];
-  if (!url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
-  var blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
+  var url = per[7], blob = pdfCerrada(per);
+  if (!blob && !url) { var g = apiPdfPlanilla(d); if (!g.ok) return g; url = g.url; }
+  if (!blob) blob = DriveApp.getFileById(String(url).match(/\/d\/([^\/]+)/)[1]).getBlob();
   if (!enviarTelegram && !blob) return { ok: false, error: 'Sin PDF.' };
   if (!enviarTelegramPdf(blob, captionPlanilla(per[0], fmt(per[1]), fmt(per[2]), filasDe('Planilla', 1).filter(function (f) { return f[0] === per[0]; }).length, Number(per[5]), Number(per[6]))))
     return { ok: false, error: 'Telegram no está vinculado.' };
@@ -1591,16 +1609,16 @@ function qqALibras(v) { var n = numIA(v); return n === '' ? '' : r1(n * 100); }
 
 /** Lee las fotos de recibos pendientes (hasta 8 por turno). */
 function leerRecibosPendientes() {
-  var p = PropertiesService.getScriptProperties(); if (!p.getProperty('GEMINI_KEY')) return;
+  var p = PropertiesService.getScriptProperties(); if (!p.getProperty('GEMINI_KEY') || iaEnPausa()) return;
   var lock = candadoTareas(); if (!lock.tryLock(1000)) return;
   var t0 = Date.now();
   try {
     filasDe('Recibos', COL_REC).filter(function (x) { return x[8] && (x[12] === '' || x[12] === 'Pendiente'); }).slice(0, 8).forEach(function (f) {
-      if (Date.now() - t0 > 180000) return;
+      if (Date.now() - t0 > 120000 || iaEnPausa()) return;
       var kInt = 'iar_' + f[0], intentos = Number(p.getProperty(kInt) || 0), d = null, falla = '';
       try { d = leerReciboIA(f[8]); if (!(qqALibras(d.peso_neto) > 0)) throw new Error('No se lee el peso neto'); }
       catch (e) {
-        if (/^Gemini (429|5\d\d)/.test(e.message)) return;   // Google saturado: se prueba en el siguiente turno
+        if (/^Gemini (429|5\d\d)/.test(e.message)) { pausarIA(); return; }   // Google saturado: no cuenta como intento
         if (intentos + 1 < 3) { p.setProperty(kInt, String(intentos + 1)); return; }
         falla = 'Error: ' + String(e.message).slice(0, 120); bitacora('Sistema', 'Error lectura de recibo', e.message);
       }
@@ -1887,6 +1905,7 @@ function procesarLecturas() {
   try { avisarRecibosListos(); } catch (e) { bitacora('Sistema', 'Error aviso de recibos leídos', e.message); }
   enviarResumenesEnCola();
   try { avisarRecibos(); } catch (e) { bitacora('Sistema', 'Error aviso de recibos', e.message); }
+  try { avisarRepetidos(); } catch (e) { bitacora('Sistema', 'Error aviso de repetidos', e.message); }
   try { calentarMemoria(); } catch (e) { bitacora('Sistema', 'Error memoria', e.message); }
 }
 
@@ -1911,10 +1930,11 @@ function candadoTareas() { return LockService.getDocumentLock() || LockService.g
 
 function leerPendientes() {
   var p = PropertiesService.getScriptProperties();
-  if (!p.getProperty('GEMINI_KEY')) return;
+  if (!p.getProperty('GEMINI_KEY') || iaEnPausa()) return;
   var lock = candadoTareas(); if (!lock.tryLock(1000)) return;
   try {
     listaViajes().filter(function (v) { return v.lectura === 'Pendiente' && v.foto; }).slice(0, 5).forEach(function (v) {
+      if (iaEnPausa()) return;
       var kInt = 'ia_' + v.id, intentos = Number(p.getProperty(kInt) || 0);
       try {
         var t = leerTalonario(v.foto), ahora = viajeDe(v.id);
@@ -1923,13 +1943,17 @@ function leerPendientes() {
         hoja(ahora.hoja).getRange(ahora.fila, ahora.cLect).setValue(res.resumen); actualizarRecibo(v.id);
         p.deleteProperty(kInt);
       } catch (e) {
-        if (/^Gemini (429|5\d\d)/.test(e.message)) return;   // Google saturado: no cuenta como intento, se prueba en el siguiente turno
+        if (/^Gemini (429|5\d\d)/.test(e.message)) { pausarIA(); return; }   // Google saturado: no cuenta como intento
         if (intentos + 1 >= 3) { hoja(v.hoja).getRange(v.fila, v.cLect).setValue('Error: ' + String(e.message).slice(0, 120)); actualizarRecibo(v.id); p.deleteProperty(kInt); bitacora('Sistema', 'Error lectura IA', e.message); }
         else p.setProperty(kInt, String(intentos + 1));
       }
     });
   } finally { lock.releaseLock(); }
 }
+
+/** Si Google está saturado se deja de insistir unos minutos, para no gastar el tiempo diario de las tareas de fondo. */
+function pausarIA() { CacheService.getScriptCache().put('ia_pausa', '1', 1140); }
+function iaEnPausa() { return !!CacheService.getScriptCache().get('ia_pausa'); }
 
 function leerTalonario(urlFoto) {
   var instr = 'Lee esta foto de un talonario de envío de café uva del Beneficio "Los Ausoles" (El Salvador), escrito a mano. ' +
@@ -2003,7 +2027,73 @@ function diasPesados() {
   return o;
 }
 
-/** El administrador cierra sin reporte o anula un pesaje que quedó abierto en otro teléfono. */
+// ── Pesajes repetidos: dos teléfonos pesando la misma zona el mismo día ──
+function idTelefono(d) { return String(d || '').split(' · ').pop(); }
+
+/** Pesajes con sus pesadas vigentes. Un pesaje anulado solo cuenta si le llegaron pesadas después. */
+function pesajesVivos() {
+  var o = {}; registrosNetos().forEach(function (g) {
+    if (!g.pesaje) return;
+    var x = o[g.pesaje] = o[g.pesaje] || { n: 0, lb: 0, libre: 0, c: {} };
+    x.n++; x.lb = r1(x.lb + g.libras); if (!g.periodo) x.libre++;
+    x.c[g.cortadorId] = { nombre: g.cortador, lb: r1((x.c[g.cortadorId] ? x.c[g.cortadorId].lb : 0) + g.libras) };
+  });
+  return filasDe('Pesajes', 10).map(function (f) {
+    var x = o[f[0]] || { n: 0, lb: 0, libre: 0, c: {} };
+    return { id: f[0], fecha: fmt(f[1]), zonaId: f[2], zona: f[3], pesador: f[4], telefono: String(f[5]).split(' · ')[0], disp: idTelefono(f[5]), hora: horaHoja(f[6]), estado: f[8], adicional: String(f[9] || ''), n: x.n, lb: x.lb, libre: x.libre, c: x.c };
+  }).filter(function (p) { return p.n > 0 || p.estado === 'Abierto'; });
+}
+function datosPesaje(p) { return { id: p.id, fecha: p.fecha, zonaId: p.zonaId, pesador: p.pesador, telefono: p.telefono, disp: p.disp, hora: p.hora, estado: p.estado, n: p.n, lb: p.lb }; }
+
+/** La app pregunta antes de abrir: ¿alguien más ya pesa esa zona ese día? */
+function apiPesajesDe(d) {
+  return { ok: true, pesajes: pesajesVivos().filter(function (p) { return p.fecha === d.fecha && p.zonaId === d.zonaId; }).map(datosPesaje) };
+}
+
+/** Pares de pesajes que parecen el mismo: misma fecha y zona, distinto teléfono, y nadie confirmó que son distintos. */
+function pesajesRepetidos() {
+  var grupos = {}, r = [];
+  pesajesVivos().forEach(function (p) { var k = p.fecha + '|' + p.zonaId; (grupos[k] = grupos[k] || []).push(p); });
+  Object.keys(grupos).forEach(function (k) {
+    grupos[k].forEach(function (b, i) {
+      if (b.adicional || !(b.estado === 'Abierto' || b.libre > 0)) return;   // lo ya pagado no se toca
+      var a = grupos[k].slice(0, i).filter(function (x) { return x.disp !== b.disp; })[0]; if (!a) return;
+      var ids = {}; Object.keys(a.c).concat(Object.keys(b.c)).forEach(function (c) { ids[c] = 1; });
+      var filas = Object.keys(ids).map(function (c) { var x = a.c[c], y = b.c[c]; return [(x || y).nombre, x ? x.lb : null, y ? y.lb : null]; }).sort(function (x, y) { return String(x[0]).localeCompare(String(y[0])); });
+      r.push({ fecha: b.fecha, zona: b.zona, a: datosPesaje(a), b: datosPesaje(b), filas: filas, comunes: filas.filter(function (f) { return f[1] !== null && f[2] !== null; }).length,
+        iguales: filas.filter(function (f) { return f[1] !== null && f[1] === f[2]; }).length });
+    });
+  });
+  return r;
+}
+function textoRepetido(x) { return x.zona + ' · ' + fechaTexto(x.fecha) + ': ' + x.a.pesador + ' (' + x.a.telefono + ') y ' + x.b.pesador + ' (' + x.b.telefono + ')'; }
+
+/** El administrador confirma que son pesajes distintos. */
+function apiPesajeDistinto(user, d) {
+  var motivo = String(d.motivo || '').trim(); if (motivo.length < 3) return { ok: false, error: 'Escribe el motivo.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    var k = -1, filas = filasDe('Pesajes', 10); filas.forEach(function (f, i) { if (f[0] === d.id) k = i; });
+    if (k < 0) return { ok: false, error: 'No encontré el pesaje.' };
+    hoja('Pesajes').getRange(k + 2, 10).setValue('Sí · ' + user.nombre + ' · ' + motivo);
+    bitacora(user.usuario, 'Pesaje distinto confirmado', filas[k][3] + ' · ' + fmt(filas[k][1]) + ' · ' + filas[k][4] + ' · ' + motivo);
+    SpreadsheetApp.flush(); borrarCache(); marcarCambio();
+    return { ok: true };
+  } finally { lock.releaseLock(); }
+}
+
+/** Avisa por Telegram una sola vez por cada pesaje repetido. */
+function avisarRepetidos() {
+  var p = PropertiesService.getScriptProperties(), antes = JSON.parse(p.getProperty('repetidos_avisados') || '[]'), l = pesajesRepetidos(), nuevos = l.filter(function (x) { return antes.indexOf(x.b.id) < 0; });
+  if (nuevos.length) enviarTelegram('⚠️ <b>' + (nuevos.length === 1 ? 'Hay un pesaje que parece repetido' : 'Hay ' + nuevos.length + ' pesajes que parecen repetidos') + '</b>\n\n' + nuevos.map(function (x) {
+    return '<b>' + htmlT(x.zona) + ' · ' + fechaSencilla(x.fecha) + '</b>\n• ' + [x.a, x.b].map(function (q) { return htmlT(q.pesador) + ' (' + htmlT(q.telefono) + '): ' + plural(q.n, 'pesada', 'pesadas') + ', ' + plural(q.lb, 'libra', 'libras'); }).join('\n• ') +
+      (x.comunes ? '\n' + x.iguales + ' de ' + x.comunes + ' cortadores tienen el mismo peso en los dos.' : '');
+  }).join('\n\n') + '\n\nUn administrador debe revisarlo en la app. La planilla no se puede cerrar hasta entonces.');
+  var ids = l.map(function (x) { return x.b.id; }).slice(-50), txt = JSON.stringify(ids);
+  if (txt !== JSON.stringify(antes)) p.setProperty('repetidos_avisados', txt);
+}
+
+/** El administrador cierra sin reporte o anula un pesaje que quedó abierto en otro teléfono, o anula uno repetido ya cerrado. */
 function apiPesajeAdmin(user, d) {
   var motivo = String(d.motivo || '').trim();
   if (motivo.length < 3) return { ok: false, error: 'Escribe el motivo.' };
@@ -2013,21 +2103,27 @@ function apiPesajeAdmin(user, d) {
     var sh = hoja('Pesajes'), v = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 9).getValues() : [];
     var k = -1; v.forEach(function (f, i) { if (f[0] === d.id) k = i; });
     if (k < 0) return { ok: false, error: 'No encontré el pesaje.' };
-    if (v[k][8] !== 'Abierto') return { ok: false, error: 'Ese pesaje ya no está abierto.' };
+    var suyas = registrosNetos().filter(function (g) { return g.pesaje === d.id; });
+    if (d.accion === 'cerrar' && v[k][8] !== 'Abierto') return { ok: false, error: 'Ese pesaje ya no está abierto.' };
+    if (d.accion === 'anular' && v[k][8] === 'Anulado' && !suyas.length) return { ok: false, error: 'Ese pesaje ya está anulado.' };
+    if (d.accion === 'anular' && suyas.some(function (g) { return g.periodo; })) return { ok: false, error: 'Ese pesaje ya está en una planilla cerrada: no se puede anular.' };
     var hora = Utilities.formatDate(new Date(), TZ, 'HH:mm'), n = 0;
     if (d.accion === 'anular') {
       var reg = hoja('Registros'), filas = [];
-      registrosNetos().filter(function (g) { return g.pesaje === d.id; }).forEach(function (g) {
+      suyas.forEach(function (g) {
         filas.push([Utilities.getUuid(), parseFecha(g.fecha), hora, 'ANULACION', g.cortadorId, g.cortador, '', g.zona, g.libras, g.id,
           'Pesaje anulado por administración: ' + motivo, user.id, user.nombre, 'Administración', new Date().toISOString(), new Date(), d.id, '']);
       });
       if (filas.length) reg.getRange(reg.getLastRow() + 1, 1, filas.length, 18).setValues(filas);
       n = filas.length;
+      var rp = hoja('Reportes'), conRep = false;   // si ya tenía reporte, también se anula y el resumen del día se manda corregido
+      filasDe('Reportes', 15).forEach(function (f, i) { if (f[2] === d.id && f[14] !== 'Anulado') { rp.getRange(i + 2, 15).setValue('Anulado'); conRep = true; } });
+      if (conRep) pedirReporteCorregido(fmt(v[k][1]));
     }
     sh.getRange(k + 2, 8, 1, 2).setValues([[hora, d.accion === 'anular' ? 'Anulado' : 'Cerrado sin reporte']]);
     bitacora(user.usuario, d.accion === 'anular' ? 'Pesaje anulado (admin)' : 'Pesaje cerrado sin reporte (admin)',
       v[k][3] + ' · ' + fmt(v[k][1]) + ' · ' + v[k][4] + ' · ' + motivo + (n ? ' · ' + n + ' pesadas anuladas' : ''));
-    borrarCache();
+    SpreadsheetApp.flush(); borrarCache(); marcarCambio();
     return { ok: true, anuladas: n };
   } finally { lock.releaseLock(); }
 }
