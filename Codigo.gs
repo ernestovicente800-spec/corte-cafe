@@ -11,8 +11,8 @@
  */
 
 // ───────────────────────── Constantes ─────────────────────────
-var VERSION = '1.9.0';
-var ESQUEMA = '1.9.0';   // cambiar solo cuando se agreguen hojas o columnas
+var VERSION = '1.9.1';
+var ESQUEMA = '1.9.1';   // cambiar solo cuando se agreguen hojas o columnas
 var TZ = 'America/El_Salvador';
 var SESION_DIAS = 30;
 var MAX_INTENTOS = 5;          // intentos fallidos antes de bloquear
@@ -55,7 +55,7 @@ var HOJAS = {
   Recibos:    ['Reporte ID', 'Fecha del envío', 'Zona', 'N° recibo', 'Libras recibidas', 'Libras enviadas', 'Diferencia (lb)', 'Estado', 'Foto',
                'Subido por', 'Subido', 'Observación',
                'Lectura IA', 'Envío N°', 'Fecha del recibo', 'Peso bruto (lb)', 'Tara camión (lb)', 'Neto leído (lb)', 'Sacos', 'Recibo analizado', 'Fecha analizada',
-               'Broca %', 'Verde %', 'Secos %', 'Diferencia %', 'Autorizado por', 'Avisado', 'Notas'],
+               'Broca %', 'Verde %', 'Secos %', 'Diferencia %', 'Autorizado por', 'Avisado', 'Notas', 'Tipo de café', 'Vendido a', 'Precio por quintal (US$)', 'Destino registrado por'],
   Periodos:   ['ID', 'Inicio', 'Cierre', 'Estado', 'Cerrado por', 'Total libras', 'Total US$', 'PDF'],
   Planilla:   ['Periodo', 'N°', 'Cortador ID', 'Cortador', 'Libras', 'Monto US$', 'Pagado', 'Saldo'],
   Pagos:      ['ID', 'Periodo', 'Cortador ID', 'Cortador', 'Monto US$', 'Fecha de pago', 'Pagado por', 'Notas'],
@@ -204,6 +204,7 @@ function doPost(e) {
       case 'resumen':          return json(conPermiso(user, 'reportes', function () { return conMemoria('res_' + String(req.fecha || '').slice(0, 10), function () { return apiResumen(req.fecha); }); }));
       case 'diaCorreccion':    return json(conPermiso(user, 'registrar', function () { return apiDiaCorreccion(user, req.datos || {}); }));
       case 'datosReportes':    return json(conPermiso(user, 'reportes', function () { var c = veCostos(user); return conMemoria('rep_' + (c ? 1 : 0), function () { return apiDatosReportes(c); }); }));
+      case 'venderRecibos':    return json(conPermiso(user, 'reportes', function () { return apiVenderRecibos(user, req.datos || {}); }));
       case 'telegramReporte':  return json(conPermiso(user, 'reportes', function () { return apiTelegramReporte(user, req.datos || {}); }));
       case 'listar':           return json(apiListar(user, req.tipo));
       case 'guardarCortador':  return json(conPermiso(user, 'cortadores', function () { return apiGuardarCortador(user, req.datos); }));
@@ -487,7 +488,12 @@ function apiDatosReportes(costos) {
   });
   var tal = {}, rec = {}; filasDe('Talonarios', 20).forEach(function (f) { tal[f[0]] = f; }); filasDe('Recibos', COL_REC).forEach(function (f) { rec[f[0]] = f; });
   var env = listaViajes().filter(function (v) { return Number(v.rep[11]) > 0; }).map(function (v) {
-    var f = v.rep, t = tal[v.id], r = rec[v.id]; return { f: fmt(f[1]), env: v.n === 1 ? Number(f[11]) : 0, neto: t && Number(t[16]) > 0 && !(v.n === 1 && v.llegaron < v.total) ? Number(t[16]) : null, rec: r && Number(r[4]) > 0 && r[7] !== 'Revisar' ? Number(r[4]) : null, rv: !!r && r[7] === 'Revisar', maq: !!t && t[19] === DESTINO_MAQUILA };
+    var f = v.rep, t = tal[v.id], r = rec[v.id]; return { f: fmt(f[1]), env: v.n === 1 ? Number(f[11]) : 0, neto: t && Number(t[16]) > 0 && !(v.n === 1 && v.llegaron < v.total) ? Number(t[16]) : null, rec: r && Number(r[4]) > 0 && r[7] !== 'Revisar' ? Number(r[4]) : null, rv: !!r && r[7] === 'Revisar', rb: r && Number(r[4]) > 0 ? Number(r[4]) : null, maq: !!t && t[19] === DESTINO_MAQUILA };
+  });
+  // Recibos para cobrar: [fecha, zona, N° recibo, N° envío, sacos, libras netas, tipo, 0 bien · 1 por autorizar · 2 repetido, viaje, id, vendido a ('' = propio), precio]
+  var vistos = {}, rcb = listaViajes().filter(function (v) { var r = rec[v.id]; return r && Number(r[4]) > 0; }).sort(function (a, b) { return fmt(a.rep[1]) < fmt(b.rep[1]) ? -1 : 1; }).map(function (v) {
+    var r = rec[v.id], n = String(r[3]), dup = n && vistos[n]; vistos[n] = 1;
+    return [fmt(v.rep[1]), String(v.rep[3]), n, String(r[13] || ''), Number(r[18]) || 0, Number(r[4]), String(r[28] === '—' ? '' : r[28] || ''), dup ? 2 : r[7] === 'Revisar' ? 1 : 0, v.n, v.id, r[29] === 'Propio' ? '' : String(r[29] || (tal[v.id] && tal[v.id][19] === DESTINO_VENTA ? 'Cooperativa Los Ausoles' : '')), costos ? Number(r[30]) || '' : ''];
   });
   // La calidad que trae cada recibo es la del recibo anterior: se apunta en el día de ese café
   var porNum = {}, cal = {}; Object.keys(rec).forEach(function (k) { porNum[String(rec[k][3])] = rec[k]; });
@@ -499,7 +505,29 @@ function apiDatosReportes(costos) {
   }
   var av = leerConfig().aviso_cuadre;
   return { ok: true, costos: costos, zonas: zonas, cort: cort, filas: Object.keys(g).map(function (k) { var x = g[k]; x[3] = r1(x[3]); x[5] = r2(x[5]); return x; }),
-    pes: Object.keys(pes).map(function (k) { var i = k.indexOf('|'); return [k.slice(0, i), k.slice(i + 1), r1(pes[k])]; }), env: env, cal: Object.keys(cal).map(function (k) { return cal[k]; }), pl: pl, aviso: av === undefined || av === '' ? 2 : Number(av), oro: uvaPorOro(), periodo: per ? fmt(per.inicio) : '' };
+    pes: Object.keys(pes).map(function (k) { var i = k.indexOf('|'); return [k.slice(0, i), k.slice(i + 1), r1(pes[k])]; }), env: env, rcb: rcb, cal: Object.keys(cal).map(function (k) { return cal[k]; }), pl: pl, aviso: av === undefined || av === '' ? 2 : Number(av), oro: uvaPorOro(), periodo: per ? fmt(per.inicio) : '' };
+}
+
+/** Decide de quién es el café de uno o varios recibos: propio (inventario por cobrar) o vendido a alguien. No toca pesadas ni planillas. */
+function apiVenderRecibos(user, d) {
+  if (!veCostos(user)) return { ok: false, error: 'No tienes permiso para registrar ventas.' };
+  var ids = (d.ids || []).map(String), quien = String(d.comprador || '').replace(/\s+/g, ' ').trim().replace(/^[=+@-]+/, '').slice(0, 80), precio = d.precio === '' || d.precio == null ? '' : Number(d.precio);
+  if (!ids.length) return { ok: false, error: 'Elige al menos un recibo.' };
+  if (d.vender && quien.length < 2) return { ok: false, error: 'Escribe a quién se vende.' };
+  if (d.vender && precio !== '' && !(precio > 0 && precio < 100000)) return { ok: false, error: 'El precio no es válido.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var sh = hoja('Recibos'), n = 0, nums = [];
+    filasDe('Recibos', COL_REC).forEach(function (x, i) {
+      if (ids.indexOf(String(x[0])) < 0 || !(Number(x[4]) > 0)) return;
+      sh.getRange(i + 2, 30, 1, 3).setValues([[d.vender ? quien : 'Propio', d.vender ? precio : '', user.nombre + ' · ' + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm')]]);
+      n++; nums.push(x[3]);
+    });
+    if (!n) return { ok: false, error: 'No encontré esos recibos.' };
+    SpreadsheetApp.flush(); borrarCache(); marcarCambio();
+    bitacora(user.usuario, d.vender ? 'Venta de café' : 'Café propio', (d.vender ? 'A ' + quien + (precio ? ' a $' + precio + ' por quintal' : '') + ' · ' : '') + 'Recibos ' + nums.join(', '));
+    return { ok: true, n: n };
+  } finally { lock.releaseLock(); }
 }
 
 function apiTelegramReporte(user, d) {
@@ -1512,7 +1540,7 @@ function guardarFoto(r, prefijo) {
 // ── Recibos del beneficio: la app lee la foto, compara y pide autorización si la diferencia es grande ──
 // Columnas (desde 0): 0 reporte, 1 fecha, 2 zona, 3 N° recibo, 4 recibidas, 5 enviadas, 6 diferencia, 7 estado, 8 foto, 9 quién, 10 cuándo, 11 observación,
 // 12 lectura, 13 envío, 14 fecha del recibo, 15 bruto, 16 tara, 17 neto leído, 18 sacos, 19 recibo analizado, 20 fecha analizada, 21 broca, 22 verde, 23 secos, 24 %, 25 autorizado, 26 avisado, 27 notas
-var COL_REC = 28;
+var COL_REC = 32;   // 28: tipo de café (UVA SHG, UVA HG…) · 29: vendido a ('Propio' o vacío = inventario por cobrar) · 30: precio · 31: quién lo decidió
 function tolRecibo() { var n = parseFloat(leerConfig().aviso_recibo); return isNaN(n) ? 5 : n; }
 
 function recibosPendientes() {
@@ -1566,7 +1594,7 @@ function guardarRecibo(user, r) {
   if (r.foto) {   // foto nueva: se vuelve a leer, y se borra lo que se había leído de la anterior
     x[8] = guardarFoto({ foto: r.foto, fecha: fmt(via.rep[1]), zonaNombre: via.rep[3], hora: r.hora }, 'Recibo_');
     if (x[17] !== '') { if (Number(x[4]) === Number(x[17])) x[4] = ''; x[3] = ''; }
-    x[12] = 'Pendiente'; for (var c = 13; c <= 23; c++) x[c] = '';
+    x[12] = 'Pendiente'; for (var c = 13; c <= 23; c++) x[c] = ''; x[28] = '';
     PropertiesService.getScriptProperties().deleteProperty('iar_' + x[0]);
   }
   if (libras !== '') x[4] = libras;
@@ -1601,7 +1629,7 @@ function leerReciboIA(urlFoto) {
   return preguntarIA(urlFoto, 'Lee esta foto de un recibo impreso de café del Beneficio "Los Ausoles" (El Salvador). La foto puede estar girada. ' +
     'Devuelve SOLO JSON con estas claves (los números tal como aparecen, con sus decimales; null si no se lee): numero_recibo, fecha (formato AAAA-MM-DD), ' +
     'peso_envio, peso_bruto, tara_camion, peso_neto (en quintales), envio_no, sacos, ' +
-    'analisis_recibo_no (el número que sigue a "ANALISIS DE CAFE SEGUN RECIBO No."), analisis_fecha (la de "ENTREGADO EL", formato AAAA-MM-DD), broca, verde, secos (porcentajes sin el signo %).');
+    'analisis_recibo_no (el número que sigue a "ANALISIS DE CAFE SEGUN RECIBO No."), analisis_fecha (la de "ENTREGADO EL", formato AAAA-MM-DD), broca, verde, secos (porcentajes sin el signo %), estado_cafe (lo que dice bajo "ESTADO DEL CAFÉ", por ejemplo UVA SHG o UVA HG).');
 }
 
 /** El recibo viene en quintales y la hoja se lleva en libras. */
@@ -1613,8 +1641,9 @@ function leerRecibosPendientes() {
   var lock = candadoTareas(); if (!lock.tryLock(1000)) return;
   var t0 = Date.now();
   try {
-    filasDe('Recibos', COL_REC).filter(function (x) { return x[8] && (x[12] === '' || x[12] === 'Pendiente'); }).slice(0, 8).forEach(function (f) {
+    filasDe('Recibos', COL_REC).filter(function (x) { return x[8] && (x[12] === '' || x[12] === 'Pendiente' || (x[12] === 'Leído' && x[28] === '')); }).slice(0, 8).forEach(function (f) {
       if (Date.now() - t0 > 120000 || iaEnPausa()) return;
+      var soloTipo = f[12] === 'Leído';   // recibos leídos antes de guardar el tipo de café: solo se completa ese dato
       var kInt = 'iar_' + f[0], intentos = Number(p.getProperty(kInt) || 0), d = null, falla = '';
       try { d = leerReciboIA(f[8]); if (!(qqALibras(d.peso_neto) > 0)) throw new Error('No se lee el peso neto'); }
       catch (e) {
@@ -1627,9 +1656,11 @@ function leerRecibosPendientes() {
         var todos = filasDe('Recibos', COL_REC), x = todos.filter(function (y) { return y[0] === f[0]; })[0];
         if (!x || x[8] !== f[8]) return;
         x = x.slice();
+        var tipo = d ? String(d.estado_cafe || '').trim().toUpperCase().slice(0, 30) || '—' : '—';
+        if (soloTipo) { x[28] = tipo; escribirRecibo(x, todos); p.deleteProperty(kInt); SpreadsheetApp.flush(); borrarCache(); marcarCambio(); return; }
         if (falla) x[12] = falla;
         else {
-          x[12] = 'Leído'; x[13] = String(d.envio_no || ''); x[14] = String(d.fecha || ''); x[15] = qqALibras(d.peso_bruto); x[16] = qqALibras(d.tara_camion); x[17] = qqALibras(d.peso_neto);
+          x[12] = 'Leído'; x[28] = tipo; x[13] = String(d.envio_no || ''); x[14] = String(d.fecha || ''); x[15] = qqALibras(d.peso_bruto); x[16] = qqALibras(d.tara_camion); x[17] = qqALibras(d.peso_neto);
           x[18] = numIA(d.sacos); x[19] = String(d.analisis_recibo_no || ''); x[20] = String(d.analisis_fecha || ''); x[21] = numIA(d.broca); x[22] = numIA(d.verde); x[23] = numIA(d.secos);
           if (x[4] === '') x[4] = x[17];
           if (String(x[3]) === '') x[3] = String(d.numero_recibo || '');

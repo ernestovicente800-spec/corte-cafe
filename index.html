@@ -113,7 +113,7 @@ input.libras{font-size:44px;font-weight:700;text-align:center;padding:12px;lette
    Google Sheets cuando hay señal. Nunca borra un registro
    local hasta que el servidor confirma que lo recibió.
    ========================================================= */
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const API_POR_DEFECTO = 'https://script.google.com/macros/s/AKfycbzNPobe3lXxhcBmYCjVlvq9nQ2Rll6s14dyXoXE8AAoDxJLAuh_Iv7SCtpvU2StIGnhmg/exec';
 const PERM_NOMBRES = {registrar:'Registrar pesadas',reportes:'Ver reportes',costos:'Ver costos en reportes',cortadores:'Cortadores',zonas:'Zonas',
   periodos:'Periodos y planilla',pagos:'Pagos',config:'Configuración',usuarios:'Usuarios y permisos'};
@@ -1505,7 +1505,7 @@ Vistas.corregirEnvio = (e, fecha) => {
    La hoja manda toda la temporada resumida una sola vez; las fechas y filtros se calculan en el teléfono (también sin señal).
    Cada gráfico es un SVG: el mismo dibujo sirve para la pantalla y para el PDF. */
 const COLOR_ZONA = ['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#6a4ce2'], GRIS = '#8d8178', TINTA = '#2a201a', TINTA2 = '#6b5c50', RAYA = '#e7ddd0', ROJO = '#b8392b';
-const REPS = {resumen:'Resumen', dia:'Por día', zona:'Por zona', cortador:'Por cortador', asistencia:'Asistencia', cuadre:'Cuadre del café', calidad:'Calidad del café', destino:'Maquila y venta', costos:'Costos y pagos', pesador:'Por pesador'};
+const REPS = {resumen:'Resumen', dia:'Por día', zona:'Por zona', cortador:'Por cortador', asistencia:'Asistencia', entregado:'Entregado al beneficio', pagado:'Pagado y entregado', cuadre:'Cuadre del café', calidad:'Calidad del café', destino:'Maquila y venta', costos:'Costos y pagos', pesador:'Por pesador'};
 const veCostos = () => puede('costos') || puede('usuarios');
 const num = n => (Math.round(Number(n||0)*10)/10).toLocaleString('en-US',{maximumFractionDigits:1});
 let UNI = {k:1, largo:'libras', corto:'lb'};   // unidad en que se ven los reportes; la hoja siempre guarda libras
@@ -1545,9 +1545,32 @@ function datosRep(D, F) {
   const filas = D.filas.filter(f => f[0] >= F.desde && f[0] <= F.hasta && pasa(f));
   const n = cuantosDias(F.desde, F.hasta), a2 = masDias(F.desde, -1), a1 = masDias(F.desde, -n);
   return {D, F, filas, antes:D.filas.filter(f => f[0] >= a1 && f[0] <= a2 && pasa(f)), nDias:n, zi, color,
-    env:D.env.filter(e => e.f >= F.desde && e.f <= F.hasta), cal:(D.cal || []).filter(c => c[0] >= F.desde && c[0] <= F.hasta), pes:D.pes.filter(p => p[0] >= F.desde && p[0] <= F.hasta), nombre:id => D.cort[id] || id};
+    env:D.env.filter(e => e.f >= F.desde && e.f <= F.hasta), cal:(D.cal || []).filter(c => c[0] >= F.desde && c[0] <= F.hasta), rcb:(D.rcb || []).filter(c => c[0] >= F.desde && c[0] <= F.hasta), pes:D.pes.filter(p => p[0] >= F.desde && p[0] <= F.hasta), nombre:id => D.cort[id] || id};
 }
 const zonasEn = d => { const v = {}; d.filas.forEach(f => { const z = d.zi(f); v[z.n] = z; }); return Object.values(v).sort((a, b) => a.k - b.k); };
+
+/* De quién es el café ya entregado: propio (por cobrar) o vendido a alguien */
+const valorRec = (d, x) => { const p = Number(x[11]) || (x[10] ? 0 : Number(d.F.precio) || 0); return d.D.costos && p ? Math.round(x[5]*p)/100 : null; };
+function venderCafe(D, d, listo) {
+  const l = d.rcb.filter(x => x[7] !== 2).sort((a, b) => a[0] < b[0] ? -1 : 1), compradores = [...new Set([...D.rcb.map(x => x[10]).filter(Boolean), 'Cooperativa Los Ausoles'])];
+  const m = modal(`<h3>¿De quién es este café?</h3><p class="muted">Marca los recibos y elige qué hacer con ellos.</p>
+    <button class="btn sec chico" id="tod" style="margin-bottom:6px">Marcar todos</button>
+    <div style="max-height:34vh;overflow:auto">${l.map((x, i) => `<label class="item" style="cursor:pointer"><input type="checkbox" data-r="${i}" style="width:22px;height:22px;flex:none"><span style="flex:1"><b>${fCorta(x[0])} · Recibo ${esc(x[2] || '—')}</b><br><small class="muted">${x[10] ? 'Vendido a ' + esc(x[10]) + (Number(x[11]) ? ' a ' + din(x[11]) : '') : 'Propio, por cobrar'}</small></span><b>${(x[5]/100).toFixed(2)} qq</b></label>`).join('')}</div>
+    <div class="chips" style="margin-top:12px"><button class="chip act" data-v="0">Propio, por cobrar</button><button class="chip" data-v="1">Vendido a…</button></div>
+    <div id="ven" hidden><label class="f">¿A quién se vende?<input class="i" id="cmp" list="cmps" maxlength="80" placeholder="Nombre del comprador" autocomplete="off"></label><datalist id="cmps">${compradores.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <label class="f">Precio por quintal (opcional)<input class="i" id="prv" type="number" inputmode="decimal" min="0" step="0.01" placeholder="US$"></label></div>
+    <div class="row" style="margin-top:16px"><button class="btn sec" id="x">Cancelar</button><button class="btn verde" id="o">Guardar</button></div>`);
+  const q = s => m.querySelector(s), todos = [...m.querySelectorAll('[data-r]')]; let vende = false;
+  q('#tod').onclick = () => { const p = todos.some(c => !c.checked); todos.forEach(c => c.checked = p); };
+  m.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { vende = b.dataset.v === '1'; m.querySelectorAll('[data-v]').forEach(c => c.classList.toggle('act', c === b)); q('#ven').hidden = !vende; });
+  q('#x').onclick = () => m.remove();
+  q('#o').onclick = async e => { const ids = todos.filter(c => c.checked).map(c => l[c.dataset.r][9]), comprador = q('#cmp').value.trim(), precio = q('#prv').value;
+    if (!ids.length) return toast('Marca al menos un recibo', 'err'); if (vende && comprador.length < 2) return toast('Escribe a quién se vende', 'err'); if (vende && precio && !(Number(precio) > 0)) return toast('El precio no es válido', 'err');
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Guardando…';
+    try { const r = await apiSesion({action:'venderRecibos', datos:{ids, vender:vende, comprador, precio}}); if (!r.ok) throw new Error(r.error);
+      D.rcb.forEach(x => { if (ids.includes(x[9])) { x[10] = vende ? comprador : ''; x[11] = vende && precio ? Number(precio) : ''; } }); m.remove(); toast('✓ Guardado', 'ok'); listo(); }
+    catch(err) { toast(/fetch|abort/i.test(err.message) ? 'Necesitas señal para guardarlo' : err.message, 'err'); b.disabled = false; b.textContent = 'Guardar'; } };
+}
 
 const Bloques = {
   resumen(d, w) {
@@ -1606,6 +1629,51 @@ const Bloques = {
       ver.slice(i, i + porParte).forEach(c => { L.txt(recorta(d.nombre(c.id), 13, izq - 8), 0, L.y + 15, 13); vis.forEach((f, k) => { const v = c.d[f]; L.caja(izq + paso*k + 1, L.y, paso - 2, 20, v ? RAMPA[Math.min(4, Math.floor(v/max*5))] : '#f3eee6', `${d.nombre(c.id)} · ${fCorta(f)}: ${v ? pes(v) + ' ' + UNI.corto : 'no pesó'}`, 3); }); L.y += 23; }); partes.push(L.fin()); }
     partes.total = l.length; return partes;
   },
+  /* Para cobrar: solo lo que dicen los recibos del beneficio ya cargados. x: [fecha, zona, recibo, envío, sacos, libras, tipo, aviso, viaje, id, vendido a, precio] */
+  entregado(d, w, n, porParte=1e9) {
+    const l = [...d.rcb].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[8] - b[8]), v = l.filter(x => x[7] !== 2), qq = x => x[5]/100, val = x => valorRec(d, x), hay = v.some(x => val(x) != null), sumV = a => suma(a, x => val(x) || 0), tot = suma(v, qq), ancho = w >= 460, partes = [], ver = l.slice(0, n);
+    const q2 = k => k.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}), dias = a => [...new Set(a)].map(fCorta).join(', '), dest = x => x[10] ? (ancho ? '' : 'Vendido a ') + x[10] : 'Propio';
+    for (let i = 0; i < Math.max(1, ver.length); i += porParte) { const L = lienzo(w);
+      if (!i && porParte < 1e9) { L.y = 16; L.txt('A nombre de:', 0, L.y, 13, {c:TINTA2}); const nx = 92; if (d.F.nombreFac) L.txt(recorta(d.F.nombreFac, 14, w - nx, 700), nx, L.y, 14, {p:700}); L.linea(nx, L.y + 5, w, L.y + 5, TINTA2); L.y += 12; }
+      if (!i) { L.y += 36; L.txt(q2(tot), 0, L.y, 34, {p:750}); L.txt('quintales recibidos', anchoTxt(q2(tot), 34, 750) + 9, L.y, 15, {c:TINTA2});
+        L.y += 20; L.txt(`${num(tot*100)} libras · ${v.length} recibo${v.length === 1 ? '' : 's'} del beneficio`, 0, L.y, 13.5, {p:600}); L.y += 6; }
+      const C = [0, 60, 120, 178, 276, w - 146, w - 74, w];
+      if (ancho) { L.y += 18; ['Fecha', 'Recibo N°', 'Envío N°', 'Destino', 'Tipo'].forEach((t, k) => L.txt(t, C[k], L.y, 11.5, {p:700, c:TINTA2})); L.txt('Sacos', C[5], L.y, 11.5, {a:'end', p:700, c:TINTA2}); L.txt('Quintales', C[6], L.y, 11.5, {a:'end', p:700, c:TINTA2}); L.txt(hay ? 'Valor' : 'Libras', C[7], L.y, 11.5, {a:'end', p:700, c:TINTA2}); L.y += 6; L.linea(0, L.y, w, L.y, TINTA2); }
+      ver.slice(i, i + porParte).forEach(x => { const m = x[7] ? '⚠ ' : '', vx = val(x), t = hay ? (vx == null ? '—' : din(vx)) : num(x[5]), gr = x[7] === 2 ? TINTA2 : TINTA;
+        if (ancho) { L.y += 17; L.txt(m + fCorta(x[0]), 0, L.y, 12.5, {p:600, c:gr}); L.txt(x[2] || '—', C[1], L.y, 12.5, {c:gr}); L.txt(x[3] || '—', C[2], L.y, 12.5, {c:gr}); L.txt(recorta(dest(x), 12.5, C[4] - C[3] - 8, 400), C[3], L.y, 12.5, {c:gr}); L.txt(x[6] || '—', C[4], L.y, 12.5, {c:gr}); L.txt(x[4] ? num(x[4]) : '—', C[5], L.y, 12.5, {a:'end', c:gr}); L.txt(x[7] === 2 ? 'repetido' : q2(qq(x)), C[6], L.y, 12.5, {a:'end', p:700, c:gr}); L.txt(x[7] === 2 ? '—' : t, C[7], L.y, 12.5, {a:'end', c:gr}); L.y += 6; }
+        else { L.y += 20; L.txt(`${m}${fCorta(x[0])} · Recibo ${x[2] || '—'}`, 0, L.y, 14, {p:650, c:gr}); L.txt(x[7] === 2 ? 'repetido' : q2(qq(x)) + ' qq', w, L.y, 14, {a:'end', p:700, c:gr}); L.y += 16; L.txt([x[3] && 'Envío ' + x[3], x[6], x[4] && num(x[4]) + ' sacos'].filter(Boolean).join(' · '), 0, L.y, 12, {c:TINTA2}); L.txt(x[7] === 2 ? '' : t + (hay ? '' : ' lb'), w, L.y, 12, {a:'end', c:TINTA2}); L.y += 16; L.txt(recorta(dest(x), 12, w, 600), 0, L.y, 12, {p:600, c:x[10] ? '#006e12' : TINTA2}); L.y += 8; }
+        L.linea(0, L.y, w, L.y); });
+      if (i + porParte >= l.length && n >= l.length) { L.y += 20; L.txt('TOTAL', 0, L.y, 13.5, {p:750}); if (ancho) { L.txt(num(suma(v, x => x[4])), C[5], L.y, 13.5, {a:'end', p:700}); L.txt(q2(tot), C[6], L.y, 13.5, {a:'end', p:750}); L.txt(hay ? din(sumV(v)) : num(tot*100), C[7], L.y, 13.5, {a:'end', p:700}); } else L.txt(q2(tot) + ' qq' + (hay ? ' · ' + din(sumV(v)) : ''), w, L.y, 13.5, {a:'end', p:750}); L.y += 6; }
+      if (i + porParte >= ver.length) { const tipos = agrupar(v, x => x[6] || 'Sin tipo', qq), por = l.filter(x => x[7] === 1).map(x => x[0]), falta = d.env.filter(e => e.rb == null).map(e => e.f);
+        const pr = v.filter(x => !x[10]), qs = [...new Set(v.map(x => x[10]).filter(Boolean))], G = [...(pr.length ? [['Propio · inventario por cobrar', pr]] : []), ...qs.map(c => ['Vendido a ' + c, v.filter(x => x[10] === c)])];
+        if (G.length) { L.y += 22; L.txt('De quién es este café', 0, L.y, 14, {p:700}); L.y += 2; G.forEach(([t, a]) => { L.y += 19; const der = q2(suma(a, qq)) + ' qq' + (a.some(x => val(x) != null) ? ' · ' + din(sumV(a)) : ''), an = w - anchoTxt(der, 13, 700) - 10; L.txt(recorta(t, 13, an, 400), 0, L.y, 13); L.txt(der, w, L.y, 13, {a:'end', p:700}); }); L.y += 6; }
+        if (hay && v.some(x => val(x) == null)) L.nota('Los recibos con — no tienen precio y no suman en el valor.');
+        if (Object.keys(tipos).length > 1) L.nota('Por tipo de café: ' + Object.entries(tipos).map(([t, k]) => `${t} ${q2(k)} qq`).join(' · ') + '.');
+        L.nota('Sale únicamente de los recibos del beneficio ya cargados (peso neto).');
+        if (falta.length) L.nota(`Recibo pendiente: ${dias(falta)}. Solo se indica, no está sumado.`);
+        if (por.length) L.nota(`⚠ Por autorizar en la app: ${dias(por)}. Aquí se suma el peso que dice el recibo.`); }
+      partes.push(L.fin()); }
+    partes.total = l.length; return partes;
+  },
+  /* Lo pagado sale de las planillas (no se toca); lo entregado, de los recibos */
+  pagado(d, w, n, porParte=1e9) {
+    const D0 = d.D.filas.filter(f => f[0] >= d.F.desde && f[0] <= d.F.hasta), lb0 = agrupar(D0, f => f[0], f => f[3]), us0 = agrupar(D0, f => f[0], f => f[5]), re = agrupar(d.rcb.filter(x => x[7] !== 2), x => x[0], x => x[5]);
+    const l = Object.keys({...lb0, ...re}).sort().map(f => { const e = d.env.filter(x => x.f === f); return {f, p:lb0[f] || 0, us:us0[f] || 0, r:re[f] && !e.some(x => x.rb == null) ? re[f] : null}; }), con = l.filter(x => x.r != null), P = suma(con, x => x.p), R = suma(con, x => x.r), US = suma(con, x => x.us), dif = R - P;
+    const sg = (k, t) => (k > 0 ? '+' : k < 0 ? '−' : '') + t(Math.abs(k)), pc = (a, b) => b ? sg(a, z => num(z/b*100)) + '%' : '—', partes = [], ver = l.slice(0, n), CP = '#257de0', CR = '#00b894';
+    for (let i = 0; i < Math.max(1, ver.length); i += porParte) { const L = lienzo(w);
+      if (!i) { L.y = 30; if (con.length) { L.txt(`${sg(dif, pes)} ${UNI.corto}`, 0, L.y, 32, {p:750}); L.nota(dif === 0 ? 'Lo entregado es igual a lo pagado.' : `El beneficio recibió ${dif > 0 ? 'más' : 'menos'} de lo pagado a los cortadores (${pc(dif, P)}).`); L.y += 8;
+          const mx = Math.max(P, R); [['Pagado en planilla', P, CP], ['Recibido por el beneficio', R, CR]].forEach(([t, k, c]) => { L.y += 17; L.txt(t, 0, L.y, 13, {p:600}); L.txt(`${pes(k)} ${UNI.corto}`, w, L.y, 13, {a:'end', p:700}); L.barraH(0, L.y + 6, k/mx*w, 13, c, `${t}: ${pes(k)} ${UNI.corto}`); L.y += 23; }); }
+        else L.txt('Todavía no hay recibos para comparar', 0, L.y, 15, {p:650}); }
+      const C = [0, w*.36, w*.59, w*.82, w]; L.y += 20; L.txt('Fecha', 0, L.y, 11.5, {p:700, c:TINTA2}); ['Pagado', 'Recibido', w < 460 ? 'Difer.' : 'Diferencia', '%'].forEach((t, k) => L.txt(t, C[k+1], L.y, 11.5, {a:'end', p:700, c:TINTA2})); L.y += 6; L.linea(0, L.y, w, L.y, TINTA2);
+      ver.slice(i, i + porParte).forEach(x => { L.y += 17; L.txt(fCorta(x.f), 0, L.y, 12.5, {p:600}); L.txt(pes(x.p), C[1], L.y, 12.5, {a:'end'}); if (x.r == null) L.txt('pendiente', C[4], L.y, 12.5, {a:'end', c:TINTA2}); else { L.txt(pes(x.r), C[2], L.y, 12.5, {a:'end', p:700}); L.txt(sg(x.r - x.p, pes), C[3], L.y, 12.5, {a:'end'}); L.txt(pc(x.r - x.p, x.p), C[4], L.y, 12.5, {a:'end'}); } L.y += 6; L.linea(0, L.y, w, L.y); });
+      if (i + porParte >= l.length && n >= l.length && con.length) { L.y += 19; L.txt('TOTAL', 0, L.y, 13, {p:750}); [pes(P), pes(R), sg(dif, pes), pc(dif, P)].forEach((t, k) => L.txt(t, C[k+1], L.y, 13, {a:'end', p:750})); L.y += 6; }
+      if (i + porParte >= ver.length) { const sin = l.filter(x => x.r == null), vs = d.rcb.filter(x => x[7] !== 2 && con.some(c => c.f === x[0])).map(x => valorRec(d, x)), V = vs.length && vs.every(k => k != null) ? suma(vs, k => k) : null;
+        if (d.D.costos && con.length) { L.y += 8; [['Pagado a los cortadores por ese café', din(US)], ['Costo de corte por quintal entregado', din(US/(R/100))], ...(V != null ? [['Valor de lo entregado', din(V)], ['Queda después de pagar el corte', (V < US ? '−' : '') + din(Math.abs(V - US))]] : [])].forEach(([t, v]) => { L.y += 19; L.txt(t, 0, L.y, 13); L.txt(v, w, L.y, 13.5, {a:'end', p:700}); }); L.y += 4; }
+        L.nota('Lo pagado sale de las planillas y no cambia con los recibos. Lo entregado sale solo de los recibos.');
+        if (sin.length) L.nota(`El total compara solo los días con recibo. Pendiente el de: ${sin.map(x => `${fCorta(x.f)} (${pes(x.p)} ${UNI.corto} pagadas)`).join(', ')}.`); }
+      partes.push(L.fin()); }
+    partes.total = l.length; return partes;
+  },
   cuadre(d, w, n, porParte=1e9) {
     const C = {corte:'#257de0', tal:'#f47230', rec:'#00b894'}, cor = agrupar(d.D.filas.filter(f => f[0] >= d.F.desde && f[0] <= d.F.hasta), f => f[0], f => f[3]), l = [];
     Object.keys(cor).sort().reverse().forEach(f => { const e = d.env.filter(x => x.f === f), s = k => !e.length || e.some(x => x[k] == null) ? null : suma(e, x => x[k]); l.push({f, corte:cor[f], tal:s('neto'), rec:s('rec'), rv:e.some(x => x.rv)}); });
@@ -1644,16 +1712,16 @@ const Bloques = {
     const L = lienzo(w), v = Object.entries(agrupar(d.pes, p => p[1], p => p[2])).sort((a, b) => b[1] - a[1]); if (!v.length) L.nota('Sin datos.'); else v.forEach(([n1, k]) => { L.y += 19; L.txt(recorta(n1, 14, w - 100, 600), 0, L.y, 14, {p:600}); L.txt(pes(k) + ' ' + UNI.corto, w, L.y, 14, {a:'end', p:700}); L.barraH(0, L.y + 7, k/v[0][1]*w, 14, '#257de0', `${n1}: ${pes(k)} ${UNI.corto}`); L.y += 26; }); return [L.fin()];
   }
 };
-const LARGOS = {cortador:10, asistencia:12, cuadre:7, calidad:8}, SIN_FILTRO = ['cuadre','calidad','destino','costos','pesador'];
+const LARGOS = {cortador:10, asistencia:12, cuadre:7, calidad:8, entregado:40, pagado:40}, SIN_FILTRO = ['entregado','pagado','cuadre','calidad','destino','costos','pesador'];
 const repsVisibles = () => Object.keys(REPS).filter(k => k !== 'costos' || veCostos());
 
 Vistas.reportes = async () => {
   V(`${cabecera('Reportes')}<main><p class="muted center">Cargando…</p></main>`);
-  const F = S.filtroRep = S.filtroRep || {modo:'7', u:(await DB.get('repsUnidad')) || 'lb', zona:'', cort:'', ver:(await DB.get('repsElegidos')) || ['resumen','dia','zona','cortador']};
+  const F = S.filtroRep = S.filtroRep || {modo:'7', u:(await DB.get('repsUnidad')) || 'lb', zona:'', cort:'', precio:(await DB.get('precioQQ')) || '', nombreFac:(await DB.get('nombreFac')) || '', ver:(await DB.get('repsElegidos')) || ['resumen','dia','zona','cortador']};
   let D = null;
   const rango = () => { const h = hoyTxt(); if (F.modo === 'hoy') F.desde = F.hasta = h; if (F.modo === '7') { F.desde = masDias(h, -6); F.hasta = h; } if (F.modo === 'planilla') { F.desde = D.periodo || h; F.hasta = h; } if (F.modo === 'temporada') { F.desde = D.filas.length ? D.filas.map(f => f[0]).sort()[0] : h; F.hasta = h; } };
   const elegidos = () => repsVisibles().filter(k => F.ver.includes(k));
-  const sinDatos = (k, d) => k === 'calidad' ? !d.cal.length : k === 'destino' ? !d.env.length : k !== 'costos' && k !== 'pesador' && k !== 'cuadre' ? !d.filas.length : k === 'cuadre' ? !D.filas.some(f => f[0] >= F.desde && f[0] <= F.hasta) : false;
+  const sinDatos = (k, d) => k === 'entregado' ? !d.rcb.length : k === 'pagado' ? !D.filas.some(f => f[0] >= F.desde && f[0] <= F.hasta) : k === 'calidad' ? !d.cal.length : k === 'destino' ? !d.env.length : k !== 'costos' && k !== 'pesador' && k !== 'cuadre' ? !d.filas.length : k === 'cuadre' ? !D.filas.some(f => f[0] >= F.desde && f[0] <= F.hasta) : false;
   const pintar = () => {
     rango(); const cont = $('#reps'); if (!cont) return; UNI = UNIDADES[F.u] || UNIDADES.lb; document.querySelectorAll('[data-u]').forEach(b => { b.classList.toggle('act', b.dataset.u === F.u); b.setAttribute('aria-pressed', b.dataset.u === F.u); }); const w = Math.min(496, cont.clientWidth - 32), d = datosRep(D, F);
     document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('act', b.dataset.m === F.modo)); document.querySelectorAll('[data-k]').forEach(b => { const s = F.ver.includes(b.dataset.k); b.classList.toggle('act', s); b.setAttribute('aria-pressed', s); });
@@ -1661,9 +1729,13 @@ Vistas.reportes = async () => {
     cont.innerHTML = elegidos().map(k => { const n = S.ver['rep_'+k] || LARGOS[k] || 0; let cuerpo;
       if (sinDatos(k, d)) cuerpo = '<p class="muted" style="margin:0">No hay datos en estas fechas.</p>';
       else { const p = Bloques[k](d, w, n || 1e9); cuerpo = p.map(x => x.svg).join('') + (n && p.total > n ? `<button class="btn sec chico" data-vm="${k}" style="margin-top:12px">Ver más (faltan ${p.total - n})</button>` : ''); }
-      return `<div class="card rep"><h2>${REPS[k]}</h2>${(F.zona || F.cort) && SIN_FILTRO.includes(k) ? '<p class="fresco" style="text-align:left;margin-bottom:6px">Toda la finca: no usa el filtro de zona ni cortador.</p>' : ''}${cuerpo}</div>`; }).join('') || '<div class="aviso amb">Elige arriba al menos un reporte.</div>';
+      return `<div class="card rep"><h2>${REPS[k]}</h2>${(F.zona || F.cort) && SIN_FILTRO.includes(k) ? '<p class="fresco" style="text-align:left;margin-bottom:6px">Toda la finca: no usa el filtro de zona ni cortador.</p>' : ''}${k === 'entregado' && !sinDatos(k, d) ? `<label class="f" style="margin:0 0 10px">A nombre de (sale en el PDF; vacío deja la línea para escribirlo)<input class="i" data-nombre maxlength="80" value="${esc(F.nombreFac)}" placeholder="Nombre" style="padding:10px;font-size:15px"></label>${D.costos ? `<label class="f" style="margin:0 0 10px">Precio por quintal de lo propio (opcional)<input class="i" data-precio type="number" inputmode="decimal" min="0" step="0.01" value="${esc(F.precio)}" placeholder="US$" style="padding:10px;font-size:15px"></label>` : ''}` : ''}${cuerpo}${(k === 'entregado' || k === 'pagado') && !sinDatos(k, d) ? `${k === 'entregado' && D.costos ? '<button class="btn verde" data-vender style="margin-top:12px">Propio o vendido: elegir</button>' : ''}<button class="btn sec" data-solo="${k}" style="margin-top:12px">📄 PDF solo de este reporte</button>` : ''}</div>`; }).join('') || '<div class="aviso amb">Elige arriba al menos un reporte.</div>';
     cont.querySelectorAll('[data-vm]').forEach(b => b.onclick = () => { S.ver['rep_'+b.dataset.vm] = (S.ver['rep_'+b.dataset.vm] || LARGOS[b.dataset.vm]) + 20; pintar(); });
     cont.onclick = e => { const t = e.target.dataset?.t; if (t) toast(t); };
+    const pq = cont.querySelector('[data-precio]'); if (pq) pq.onchange = () => { const v = Number(pq.value); F.precio = v > 0 ? String(v) : ''; DB.set('precioQQ', F.precio); pintar(); };
+    const nf = cont.querySelector('[data-nombre]'); if (nf) nf.oninput = () => { F.nombreFac = nf.value.trim(); DB.set('nombreFac', F.nombreFac); };
+    const vd = cont.querySelector('[data-vender]'); if (vd) vd.onclick = () => venderCafe(D, d, pintar);
+    cont.querySelectorAll('[data-solo]').forEach(b => b.onclick = async () => { const t = b.textContent; b.disabled = true; b.textContent = 'Preparando PDF…'; try { const r = await pdfReporte(datosRep(D, F), [b.dataset.solo]); bajarPDF(r.bytes, r.nombre); } catch(err) { toast('No se pudo crear el PDF', 'err'); } b.disabled = false; b.textContent = t; });
     $('#pdfR').disabled = $('#tgR').disabled = !elegidos().length;
   };
   const marco = () => {
@@ -1696,7 +1768,7 @@ Vistas.reportes = async () => {
       if (!await confirmar('Enviar a Telegram', `Se mandará al grupo el PDF con: ${elegidos().map(k => REPS[k]).join(', ')}. ${F.desde === F.hasta ? 'Fecha: ' + fCorta(F.desde) : `Del ${fCorta(F.desde)} al ${fCorta(F.hasta)}`}.`, 'Sí, enviar', 'verde')) return;
       b.disabled = true; b.textContent = 'Enviando…';
       try { const r = await hacer(); let bin = ''; for (let i = 0; i < r.bytes.length; i += 8192) bin += String.fromCharCode(...r.bytes.subarray(i, i + 8192));
-        const x = await apiSesion({action:'telegramReporte', datos:{nombre:r.nombre, desde:F.desde, hasta:F.hasta, costos:elegidos().includes('costos') || (elegidos().includes('resumen') && D.costos), pdf:btoa(bin)}}); if (!x.ok) throw new Error(x.error); toast('✓ Reporte enviado a Telegram', 'ok'); }
+        const x = await apiSesion({action:'telegramReporte', datos:{nombre:r.nombre, desde:F.desde, hasta:F.hasta, costos:elegidos().includes('costos') || (D.costos && elegidos().some(k => ['resumen','pagado','entregado'].includes(k))), pdf:btoa(bin)}}); if (!x.ok) throw new Error(x.error); toast('✓ Reporte enviado a Telegram', 'ok'); }
       catch(err) { toast(/fetch|abort/i.test(err.message) ? 'Necesitas señal para enviarlo' : err.message, 'err'); } b.disabled = false; b.textContent = t; };
   };
   await cargar('datosrep', {action:'datosReportes'}, r => { D = r; ORO = r.oro || 5; if (!$('#reps')) marco(); pintar(); }, async (e, vig) => {
@@ -1722,7 +1794,7 @@ async function pdfReporte(d, ks) {
   pag.forEach((cv, i) => { x = cv.getContext('2d'); T(`Página ${i+1} de ${pag.length} · Generado el ${fechaLarga(hoyTxt())} ${horaTxt()}`, AN/2, AL - 20, 9.5, 400, TINTA2, 'center'); const j = Uint8Array.from(atob(cv.toDataURL('image/jpeg', .88).split(',')[1]), q => q.charCodeAt(0)), n = 3 + i*3, s = `q ${AN} 0 0 ${AL} 0 0 cm /I Do Q`;
     obj(n, () => pon(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${AN} ${AL}]/Resources<</XObject<</I ${n+1} 0 R>>>>/Contents ${n+2} 0 R>>`)); obj(n+1, () => { pon(`<</Type/XObject/Subtype/Image/Width ${cv.width}/Height ${cv.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>stream\n`); pon(j); pon('\nendstream'); }); obj(n+2, () => pon(`<</Length ${s.length}>>stream\n${s}\nendstream`)); });
   const ref = largo, tot = 3 + pag.length*3; pon(`xref\n0 ${tot}\n0000000000 65535 f \n${Array.from({length:tot-1}, (_, i) => String(pos[i+1]).padStart(10,'0') + ' 00000 n \n').join('')}trailer<</Size ${tot}/Root 1 0 R>>\nstartxref\n${ref}\n%%EOF`);
-  const bytes = new Uint8Array(largo); let o = 0; partes.forEach(p => { bytes.set(p, o); o += p.length; }); return {bytes, nombre:`Reporte_${d.F.desde}_${d.F.hasta}.pdf`};
+  const bytes = new Uint8Array(largo); let o = 0; partes.forEach(p => { bytes.set(p, o); o += p.length; }); return {bytes, nombre:`${ks.length === 1 && ks[0] === 'entregado' ? 'Entregado_al_beneficio' : ks.length === 1 && ks[0] === 'pagado' ? 'Pagado_y_entregado' : 'Reporte'}_${d.F.desde}_${d.F.hasta}.pdf`};
 }
 function bajarPDF(bytes, nombre) {
   const url = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'})), a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
